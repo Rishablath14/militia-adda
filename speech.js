@@ -4,11 +4,17 @@ const announcer=(()=>{
  const lang=v=>v.lang.replace('_','-').toLowerCase()
  const hindi=v=>lang(v).startsWith('hi')
  const id=v=>v.voiceURI+'|'+v.lang
+ const voiceHost='http://127.0.0.1:4174'
+ const localApp=['http://127.0.0.1:4173','http://localhost:4173',voiceHost,'http://localhost:4174'].includes(window.location?.origin)
+ const neural=localApp?
+  ['hm_omega','hm_psi','hf_alpha','hf_beta'].map(code=>({
+   code,voiceURI:'kokoro:'+code,lang:'hi-IN',name:'Kokoro · '+code.slice(3)
+  })):[]
  let duo=false,turn=0
  const recent=new Map()
  try{duo=localStorage.getItem('tvDuo')==='on'}catch{}
  function partner(v){
-  return v&&list().find(other=>id(other)!==id(v)&&lang(other)===lang(v)&&other.name!==v.name)
+  return v?.code?neural.find(other=>other!==v&&other.code[1]===v.code[1]):v&&list().find(other=>!other.code&&id(other)!==id(v)&&lang(other)===lang(v)&&other.name!==v.name)
  }
  let selected='',rate=.96,preferHindi=()=>true
  function read(){
@@ -26,7 +32,7 @@ const announcer=(()=>{
    const fallback=local.find(v=>lang(v).startsWith('en'))
    if(fallback)indian.push(fallback)
   }
-  return indian
+  return [...indian,...neural]
  }
  function current(){
   const all=list()
@@ -38,10 +44,10 @@ const announcer=(()=>{
   const menu=document.getElementById('voiceChoice')
   if(!menu)return
   const all=list(),v=current()
-  const co=!selected&&partner(v)
+  const co=(!selected||v?.code)&&partner(v)
   document.getElementById('tvDuo').checked=!!co&&duo
   document.getElementById('tvDuo').disabled=!co
-  document.getElementById('duoInfo').textContent=selected?'Solo · Choose Automatic to enable Duo':co?'Duo with '+co.name:'Duo needs a second local voice in this language'
+  document.getElementById('duoInfo').textContent=v?.code?'Duo with '+co.name:selected?'Solo · Choose Automatic to enable Duo':co?'Duo with '+co.name:'Duo needs a second local voice in this language'
   menu.replaceChildren(new Option('Automatic',''))
   for(const item of all)menu.add(new Option(item.name+' · '+item.lang,id(item)))
   if(selected&&!v)menu.add(new Option('Selected voice unavailable',selected))
@@ -66,6 +72,7 @@ const announcer=(()=>{
  function stop(){
   clearTimeout(wake);clearTimeout(alarm);clearTimeout(idleCheck);idleCheck=null
   pending={};fight=[];traffic=[];rushUntil=0;ended=false
+  active?.cancel?.()
   active=next=null;recent.clear();turn=0
   engine?.cancel()
  }
@@ -119,7 +126,7 @@ const announcer=(()=>{
  // A few speech drivers go idle without firing end. Only check while a
  // follow-up is waiting. Require sustained idle after a confirmed start.
  function watchIdle(job){
-  if(idleCheck!=null||!job.started||typeof engine.speaking!=='boolean')return
+  if(job.u.voice.code||idleCheck!=null||!job.started||typeof engine.speaking!=='boolean')return
   let idleSince=null
   function check(){
    idleCheck=null
@@ -228,14 +235,15 @@ const announcer=(()=>{
     if(active!==job)return
     u.onstart=u.onend=u.onerror=null
     job.reply=null
-    engine.cancel()
+    if(job.cancel)job.cancel()
+    else engine.cancel()
     report('Speech stalled · continuing with live events')
     finish()
    },ms)
    alarm.unref?.()
   }
   const limit=Math.max(10000,4000+u.text.length*175/u.rate)
-  guard(6000)
+  guard(u.voice.code?10000:6000)
   u.onstart=()=>{
    if(active!==job)return
    guard(limit)
@@ -248,10 +256,39 @@ const announcer=(()=>{
    if(active===job&&!['canceled','interrupted'].includes(e.error))report('Playback failed · '+e.error+'. Try Test voice.')
    job.reply=null;finish()
   }
+  if(u.voice.code){
+   const controller=new AbortController(),audio=new Audio()
+   let url
+   job.cancel=()=>{
+    controller.abort()
+    audio.onplaying=audio.onended=audio.onerror=null
+    audio.pause()
+    if(url)URL.revokeObjectURL(url)
+   }
+   const fail=()=>{
+    if(active!==job)return
+    job.cancel()
+    u.onerror({error:'Start npm run voice or check browser audio'})
+   }
+   audio.onplaying=u.onstart
+   audio.onended=()=>{job.cancel();u.onend()}
+   audio.onerror=fail
+   fetch(voiceHost+'/voice',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({voice:u.voice.code,text:u.text,speed:u.rate})})
+    .then(response=>{
+     if(!response.ok)throw Error('Voice unavailable')
+     return response.blob()
+    }).then(blob=>{
+     if(active!==job)return
+     audio.src=url=URL.createObjectURL(blob)
+     return audio.play()
+    }).catch(fail)
+   return
+  }
   try{engine.speak(u)}catch{u.onerror({error:'unavailable'})}
  }
  function speak(hi,en,replace=false,report=()=>{},priority=1,live=false,reply=null,delivery=null){
-  const primary=current(),alternate=live&&!selected&&duo&&partner(primary)
+  const primary=current(),alternate=live&&(!selected||primary?.code)&&duo&&partner(primary)
   if(selected&&!primary){report('Selected voice unavailable · text only');return false}
   let liveLine
   if(live&&primary){
@@ -263,16 +300,17 @@ const announcer=(()=>{
    recent.set(line,now)
   }
   const v=alternate&&turn++%2?alternate:primary
-  if(!v||!window.SpeechSynthesisUtterance){report('No local voice. Install a Hindi or English system voice.');return false}
+  if(!v||(!v.code&&!window.SpeechSynthesisUtterance)){report('No local voice. Install a Hindi or English system voice.');return false}
   if(replace)stop()
   const split=alternate&&hindi(v)&&reply&&hi.endsWith(reply)
-  const u=new SpeechSynthesisUtterance(hindi(v)?(split?hi.slice(0,-reply.length).trim():hi):en)
+  const text=hindi(v)?(split?hi.slice(0,-reply.length).trim():hi):en
+  const u=v.code?{text}:new SpeechSynthesisUtterance(text)
   u.lang=v.lang;u.voice=v;u.rate=delivery?Math.min(1.35,rate*delivery.pace):rate
   if(delivery)u.pitch=delivery.pitch
   report('Queued · '+v.name)
   const job={u,report,priority,liveLine,at:performance.now()}
   if(split){
-   const answer=new SpeechSynthesisUtterance(reply)
+   const answer=v.code?{text:reply}:new SpeechSynthesisUtterance(reply)
    answer.voice=v===primary?alternate:primary
    answer.lang=answer.voice.lang;answer.rate=u.rate;answer.pitch=u.pitch
    job.reply={u:answer,report,priority:0,at:job.at}
@@ -291,8 +329,9 @@ const announcer=(()=>{
   <button type="button" id="listen">Preview voice</button>
   <label class="duoSwitch"><input type="checkbox" id="tvDuo"> <span id="duoInfo"></span></label></div>`
   const toggle=container.querySelector('#tvDuo')
-  toggle.checked=!selected&&duo
-  toggle.onchange=()=>{stop();duo=!selected&&toggle.checked;try{localStorage.setItem('tvDuo',duo?'on':'off')}catch{}}
+  if(neural.length)container.querySelector('.voiceBox').insertAdjacentHTML('beforeend','<a href="'+voiceHost+'/lab" target="_blank" rel="noopener">Open Kokoro Voice Lab ↗</a>')
+  toggle.checked=(!selected||current()?.code)&&duo
+  toggle.onchange=()=>{stop();duo=(!selected||current()?.code)&&toggle.checked;try{localStorage.setItem('tvDuo',duo?'on':'off')}catch{}}
   container.querySelector('select').onchange=e=>{selected=e.target.value;toggle.checked=false;toggle.onchange();save();update()}
   container.querySelector('#voiceRate').oninput=e=>{
    rate=Number(e.target.value)

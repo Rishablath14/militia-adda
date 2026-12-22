@@ -29,6 +29,7 @@ const privatePatterns = [
 ]
 function checkSource(dir) {
  for (const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+  if (dir==='.' && entry.isDirectory() && ['.venv','.voices'].includes(entry.name)) continue
   if (['.git','node_modules','dist','.netlify'].includes(entry.name)) continue
   const file=dir+'/'+entry.name
   assert(!entry.isSymbolicLink(),'Unexpected link at '+file)

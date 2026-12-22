@@ -46,3 +46,7 @@ mac/
 *.pfx
 *.mobileprovision
 .npmrc
+
+.venv/
+.voices/
+__pycache__/

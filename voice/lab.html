@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kokoro Voice Lab · Militia Adda</title>
+<style>
+@font-face{font-family:Space;src:url(/space-grotesk-latin-500-normal.woff2)}
+body{background:#0d1118;color:#eef3fb;font:16px/1.5 Space,sans-serif;margin:0}
+main{max-width:720px;margin:auto;padding:5vw}
+section{background:#171e29;border:1px solid #344052;border-radius:18px;padding:clamp(14px,4vw,32px)}
+header,footer,.row{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+label{display:block;flex:1 1 180px;color:#bfcbda;margin-bottom:16px}
+h1{font-size:clamp(34px,6vw,56px);letter-spacing:-2px;margin:32px 0 0}
+a,b,output{color:#b6f868}p{color:#bfcbda}
+select,textarea,button,input,audio{font:inherit;box-sizing:border-box;width:100%;margin-top:7px;accent-color:#b6f868}
+select,textarea,button{background:#101620;color:white;border:1px solid #435068;border-radius:9px;padding:12px}
+textarea{resize:vertical;font-size:20px}
+button{cursor:pointer;flex:1 1 auto;width:auto}button:first-child{background:#b6f868;color:#111;font-weight:bold}
+button:disabled{opacity:.45}footer{margin-top:15px;font-size:14px}
+</style>
+<main>
+<header><b>MILITIA / AUDIO</b><a href="/tv.html">Militia TV ↗</a></header>
+<h1>Kokoro Voice Lab</h1>
+<p>Hindi commentary · Generated on this Mac. Edit a call or play a six-line match with two voices.</p>
+<section>
+<div class="row">
+<label>Lead voice<select id="lead"><option value="hm_omega">Omega</option><option value="hm_psi">Psi</option><option value="hf_alpha">Alpha</option><option value="hf_beta">Beta</option></select></label>
+<label>Speed · <output id="value">1.00×</output><input id="speed" type="range" min=".7" max="1.35" value="1" step=".01"></label>
+</div>
+<label>Match moment<select id="samples"></select></label>
+<label>Commentary<textarea lang="hi" id="line" maxlength="350" rows="3"></textarea></label>
+<div class="row"><button id="play">Generate &amp; play</button><button id="duet"></button><button id="stop">Stop</button></div>
+<p id="status" role="status">Ready</p>
+<audio id="audio" controls></audio>
+<footer><span id="metrics"></span><a id="download" hidden>Download WAV</a></footer>
+</section>
+<p>For live commentary, select the Kokoro voice in Militia TV. Use Hindi script for names to guide pronunciation.</p>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const calls=[
+ ['Opening','माइक चेक! भाई लोग, मैच शुरू करें?'],
+ ['Opening reply','बस एक मिनट, आज हिसाब बराबर करना है!'],
+ ['First kill','और ये रहा पहला किल! ओमकार ने खाता खोल लिया।'],
+ ['Banter','भाई, अभी तो मैं टीमों के नाम पढ़ रहा था!'],
+ ['Equaliser','दस सेकंड बाकी हैं और स्कोर बराबर है!'],
+ ['Final','और आख़िरी पल में ब्लू टीम ने बाज़ी मार ली!'],
+ ['Lead','दो पॉइंट की बढ़त है ऑरेंज के पास।'],
+ ['Revenge','इस बार ऋषभ ने हिसाब बराबर कर दिया!'],
+ ['Double kill','अरे वाह! एक नहीं, दो दो किल!'],
+ ['Triple kill','और ये तीसरा भी गया! ओमकार आज रुकने वाला नहीं है।'],
+ ['Flag','ब्लू टीम झंडा ले गई!'],
+ ['Headshot','सीधा हेडशॉट! क्या निशाना था!'],
+ ['Grenade','अरे भाई, ये ग्रेनेड कहाँ से आया?'],
+ ['Countdown','पाँच सेकंड! अब एक किल से फैसला होगा।'],
+ ['Comeback','क्या वापसी की है ऑरेंज ने!'],
+ ['Quiet','थोड़ी देर से दोनों तरफ़ खामोशी है।'],
+ ['Roast','भाई, गेम खेल रहे हो या घूमने आए हो?'],
+ ['Draw','वक़्त ख़त्म और दोनों टीमें बराबर!'],
+ ['Hinglish','ओमकार का डबल किल! What a comeback!'],
+ ['Closing','आज के लिए इतना ही। अगली बाज़ी में फिर मिलेंगे!']
+]
+const partner={hm_omega:'hm_psi',hm_psi:'hm_omega',hf_alpha:'hf_beta',hf_beta:'hf_alpha'}
+calls.forEach(([name],i)=>$('samples').add(new Option(name,i)))
+$('samples').onchange=()=>$('line').value=calls[$('samples').value][1]
+$('samples').onchange()
+$('speed').oninput=()=>$('value').textContent=Number($('speed').value).toFixed(2)+'×'
+$('lead').onchange=()=>$('duet').textContent='Play match with '+partner[$('lead').value].slice(3)
+$('lead').onchange()
+const audio=$('audio')
+let controller,url
+function stop(){
+ controller?.abort()
+ audio.onended=audio.onerror=null
+ audio.pause()
+ $('status').textContent='Stopped'
+}
+function run(match){
+ stop()
+ controller=new AbortController()
+ const signal=controller.signal,lead=$('lead').value,speed=Number($('speed').value)
+ const lines=match?calls.slice(0,6).map(x=>x[1]):[$('line').value.trim()]
+ async function next(i){
+  const voice=i%2?partner[lead]:lead,text=lines[i]
+  $('status').textContent='Generating · '+voice
+  $('download').hidden=true
+  $('metrics').textContent=''
+  try{
+   const response=await fetch('/voice',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({voice,text,speed})})
+   if(!response.ok)throw Error(response.status===422?'Enter a line of speech.':'Generation failed. Check the local server.')
+   const blob=await response.blob()
+   if(signal.aborted)return
+   if(url)URL.revokeObjectURL(url)
+   audio.src=url=URL.createObjectURL(blob)
+   $('download').href=url
+   $('download').download=voice+'-'+(match?i:$('samples').value)+'.wav'
+   $('download').hidden=false
+   $('metrics').textContent=response.headers.get('X-Render-Ms')+' ms · cache '+response.headers.get('X-Cache')
+   $('status').textContent=voice+' · '+text
+   audio.onended=()=>{if(!signal.aborted&&i+1<lines.length)next(i+1)}
+   audio.onerror=()=>$('status').textContent='Cannot decode audio.'
+   await audio.play()
+  }catch(e){if(!signal.aborted)$('status').textContent=e.message}
+ }
+ next(0)
+}
+$('play').onclick=()=>run(false)
+$('duet').onclick=()=>run(true)
+$('stop').onclick=stop
+</script>
+</html>

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "voice": "npm run build && .venv/bin/python -B voice/server.py",
     "build": "node scripts/build.mjs",
     "test": "node scripts/test.mjs all",
     "test:ocr": "node scripts/test.mjs ocr",
