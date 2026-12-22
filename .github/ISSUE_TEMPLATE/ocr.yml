@@ -1,0 +1,10 @@
+name: Recognition issue
+description: CTF or TDM, screen size, fictional lineup, expected and observed text
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: CTF or TDM, screen size, fictional lineup, expected and observed text
+      description: Use synthetic examples. Keep real names, backups and recordings private.
+    validations:
+      required: true

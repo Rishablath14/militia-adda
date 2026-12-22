@@ -1,0 +1,10 @@
+name: Feature proposal
+description: Player problem, proposed solution and offline impact
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: Player problem, proposed solution and offline impact
+      description: Use synthetic examples. Keep real names, backups and recordings private.
+    validations:
+      required: true

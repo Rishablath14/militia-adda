@@ -1,0 +1,10 @@
+name: Bug report
+description: Browser, OS, steps, expected and observed results
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: Browser, OS, steps, expected and observed results
+      description: Use synthetic examples. Keep real names, backups and recordings private.
+    validations:
+      required: true

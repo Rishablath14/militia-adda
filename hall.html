@@ -1,0 +1,25 @@
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Hall of Fame · Militia Adda</title>
+<link rel=icon href=badge.svg><link rel=stylesheet href=hall.css></head>
+<body><header><a href=index.html><img src=badge.svg width=35 height=35 alt=""> MINI MILITIA</a><a href=index.html>Play</a><a href=tv.html>Militia TV</a><a href="index.html#matches">Matches</a><a href="index.html#stats">Stats</a></header>
+<main>
+<small>MILITIA TV &nbsp; / &nbsp; CAREER DESK</small>
+<h1>HALL OF <em>FAME</em></h1>
+<p>Completed TV matches on this device · Based on detected events.</p>
+<div id=ranges role=group aria-label="Stats period"><button data-range=week>Weekly Wrapped</button><button data-range=month>This month</button><button data-range=all aria-pressed=true>All time</button></div>
+<section id=empty hidden><h2>No ranked matches yet</h2><p>Rankings start with new matches. Share your spectator window in Militia TV. Keep the final scoreboard visible for a few seconds. Practice and partial sessions stay out of the rankings.</p><a href=tv.html>Open Militia TV →</a></section>
+<div id=results hidden>
+<div id=titles></div><button id=more hidden aria-expanded=false aria-controls=titles>Show all awards</button>
+<div class=grid>
+<section><small>LEADERBOARD</small><h2>Squad standings</h2><p>Ranked by kills minus deaths. Select a player for details.</p><div id=rank></div></section>
+<section id=profile tabindex=-1><small>PLAYER FILE</small><h2 id=name></h2><div id=wrap hidden></div><div id=metrics></div><div id=insights></div>
+<label for=opponent>Head to head</label><select id=opponent></select><strong id=duel></strong>
+<button id=download>Save player card</button></section>
+</div></div>
+<details><summary>How stats are counted</summary><p>Weeks start Monday. Games count named appearances in completed matches with verified events. Repeated scoreboard rows can fill missing kills and deaths. Team captures stay with the team. Anonymous handles, demos and incomplete sessions are excluded. Earlier TV recaps remain in Militia TV.</p><p>Profiles group matching names, ignoring case. Use distinct names. Top map means most kills on a map linked through Start Match. Weapon totals and rivalries come from the feed. MVP uses net kills. Tier suggestions use the last ten tracked games and never change the roster.</p></details>
+<details id=backup><summary>Full backup & recovery</summary>
+<p>Save players, ratings, settings, lineups, TV recaps, careers and voice preferences. Files contain player names. Keep them private.</p>
+<div class=actions><button id=exportAll>Download backup</button><button id=importAll>Restore file</button><input type=file id=file accept=".json" hidden><button hidden id=recover></button></div>
+<p id=notice role=status></p>
+<p>Up to two local recovery copies are kept when you open the divider on a new day or restore data. Clearing browser data removes both. Close other app tabs before restoring.</p></details>
+</main>
+<script src=career.js></script><script src=hall.js></script><script src=install.js></script></body></html>

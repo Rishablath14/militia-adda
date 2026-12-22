@@ -1,0 +1,28 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Militia TV • Hinglish commentary</title>
+<link rel=manifest href=manifest.webmanifest><link rel=icon href=badge.svg><link rel=stylesheet href=style.css><link rel=stylesheet href=tv/tv.css>
+<header><nav><div class=brand><img src=badge.svg alt="">MINI&nbsp;<em>MILITIA</em></div><button id=voice aria-pressed=true>Voice on</button><button id=test>Test voice</button></nav></header>
+<nav class=tabs aria-label="App sections"><a href="index.html">Play</a><a aria-current=page href="tv.html"><span></span>Militia TV</a><a href="index.html#matches">Matches</a><a href="index.html#stats">Stats</a></nav>
+<main><div class=banner><small><b></b>LIVE COMMENTARY</small><h1>MILITIA <em>TV</em></h1><p>Live calls depend on readable game text. Some events may be missed.</p></div>
+<div class=studio>
+<article><div class=head><h2>Spectator window</h2><strong id=status>Standby</strong></div>
+<div id=screen>
+<video autoplay muted playsinline hidden></video>
+<div id=welcome><div class=cast>◖ ▷ ◗</div><h2>Bring the match on air</h2><p>Join Play Local as a spectator in MMC. Share only the game window or its mirrored phone preview.</p></div>
+<div id=demo hidden><small>SIMULATED MATCH</small><div id=clock>03:00</div><div id=play></div></div>
+<div id=zone hidden></div></div>
+<div class=pad>
+<div class=actions><button class=accent id=start>Share game window</button><button id=practice>Try demo</button><button id=stop hidden>Stop</button></div>
+<p id=info role=status>Video stays on this device. No microphone, recording or uploads.</p>
+<div id=tools hidden>
+<p id=liveHelp></p>
+<div class=actions><button class=accent id=begin>Start commentary</button><button id=reset>Reset box</button></div>
+<details open><summary>Text detected</summary><pre id=raw>Waiting for text…</pre></details>
+</div></div></article>
+<section class=panel><div class=head><h2>Hinglish desk</h2><strong id=total>0 calls</strong></div>
+<div class=pad><div id=styles role=group aria-label="Commentary style"><button aria-pressed=true>Gully</button><button>IPL</button><button>Chill</button></div>
+<details><summary>Voice & speed</summary><div id=voicePanel></div></details><div id=lineUp></div>
+<div id=story aria-live=polite></div><ol id=log></ol></div></section>
+</div>
+<section class=panel><div class=head><h2>Detected highlights</h2><button id=clearTV>New round</button></div><div class=pad id=stats></div></section>
+<details class=pad><summary>What can Militia TV call?</summary><p>English text such as “Nova killed Ace”, “Blue captured the flag”, “Blue 2 - 1 Orange”, a countdown like 01:00 and “Blue wins”. Use the same names in your roster and game for the best results. Short nicknames are also accepted in written kill messages. Icon-only events, hidden action and unreadable text can be missed. Use the text preview to check your crop. The demo uses sample text and skips OCR.</p><p>Use desktop Chrome on HTTPS, localhost or a supported local file. Enable a local English or Hindi system voice for audio. Interrupted matches keep recent calls locally for up to two hours. The last 20 TV recaps and rivalries stay in this browser until cleared. Completed matches also build local career stats. New round resets the counters.</p></details>
+</main><script src=career.js></script><script src=speech.js></script><script src=tv/tv.js></script><script src=install.js></script></html>

@@ -1,0 +1,39 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Mini Militia • Team Divider</title>
+<meta name=theme-color content="#161620"><meta name=description content="Pick your Mini Militia squad, balance teams, roll a map and settle who’s hosting."><link rel=icon href="badge.svg">
+<link rel=manifest href=manifest.webmanifest><link rel=apple-touch-icon href=icon192.png><link rel=stylesheet href=style.css><link rel=stylesheet href=arena.css>
+<header><nav><div class=brand><svg viewBox="0 0 15 13" fill="currentColor"><path d="M1 1h2v2h2v1h5V3h2V1h2v2h-2v2h2v2h1v4h-2V8h-1v3h-2v2H8v-2H7v2H5v-2H3V8H2v3H0V7h1V5h2V3H1Z"/><path fill="#151322" d="M3 6h3v2H3zM9 6h3v2H9z"/></svg>MINI&nbsp;<em>MILITIA</em></div><button hidden id=desi aria-pressed=true>Desi mode</button><button id=sound aria-label="Enable sound"></button><button id=themes>Settings</button></nav></header><nav class=tabs aria-label="App sections"><a aria-current=page href="index.html">Play</a><a href="tv.html"><span></span>Militia TV</a><button id=historyBtn>Matches</button><button id=awards>Stats</button><button hidden id=install>Install</button></nav>
+<section id=hero aria-label="Team Divider"><canvas width=520 height=104></canvas><div class=intro><small><b></b>APNI GANG • APNE RULES</small><h1>TEAM <em>DIVIDER</em></h1><p>Gang chuno. Teams hum banayenge.</p></div></section>
+<main><div class=left><article><div class=head><i>Users</i><h2>Squad</h2><strong id=count></strong><button class=accent id=add><i>Plus</i>Add player</button></div>
+<div id=sample hidden><span>Sample players</span><button id=fresh>Start my roster</button></div>
+<div class="row labels"><span>Player</span><span>Tier</span><span>Role</span><span>In</span></div><div id=list></div><footer><button id=everyone>Select all</button><button id=nobody>Bench all</button><span id=attendance></span></footer></article>
+<details class=fold><summary>Roster tools</summary><div class=transfer><button id=clear><i>Trash2</i>Clear roster</button><button id=backup>Export roster</button><button id=restore>Import roster</button><input type=file hidden id=file accept=".json,application/json"></div><a class=hallLink href="hall.html#backup">Full backup & recovery →</a></details>
+<details class=fold><summary>Lobby games</summary><section class=draw>
+<div class=drawHead><small><b></b>LUCKY DRAW</small><h2>Kiski baari?</h2></div>
+<div id=duties><button aria-pressed=true>Host</button><button aria-pressed=false>Commentary</button><button aria-pressed=false>Dare</button></div>
+<div class=machine><img id=face alt=""><div id=winner role=status>Spin to pick today’s host.</div><button id=pick class=accent><i>RotateCcw</i>Spin</button></div>
+</section>
+<section class=excuse><img alt=""><div><small>EXCUSE GENERATOR</small><p id=line aria-live=polite></p></div><button id=spin aria-label="Generate another excuse" title="New excuse"><i>RotateCcw</i></button></section></details></div>
+<aside><div class=head><i>SlidersHorizontal</i><h2>Match setup</h2></div><div class=settings>
+<div class=modes role=group aria-label="Game mode"><button id=normal>Team deathmatch</button><button id=ctf>CTF</button></div>
+<div id=palette></div>
+<label>Number of teams</label><div class=step><button id=minus aria-label="Fewer teams"><i>Minus</i></button><h2 id=num></h2><button id=plus aria-label="More teams"><i>Plus</i></button></div>
+<p aria-live=polite id=estimate></p>
+</div><section id=maps>
+<label for=nextMap>Map</label><button id=nextMap popovertarget=mapMenu aria-haspopup=listbox aria-expanded=false><i>Target</i><span id=mapName></span><i>ChevronDown</i></button>
+<div id=mapMenu popover role=listbox tabindex=-1 aria-label="Map"></div>
+<button id=roll><i>Shuffle</i>Roll map</button>
+<p id=mapJoke hidden></p></section>
+<div class=primary><button class=accent id=divide><i>Shuffle</i>Preview teams</button></div>
+<details class=options><summary>Map pool <span id=poolSize></span></summary><div class=head><button id=allMaps>All</button><button id=noMaps>None</button></div>
+<div id=pool></div>
+</details>
+<details class=options><summary>Advanced rules <span id=ruleState></span></summary><label class=toggle><i>Layers</i>Balance tiers<input type=checkbox checked id=tiers></label>
+<label class=toggle><i>Crosshair</i>Balance roles<input type=checkbox checked id=roles></label>
+<label class=toggle><i>Zap</i>Bakchodi mode<input type=checkbox id=chaos></label>
+<button id=pairing><i>Users</i>Pairing rules</button>
+</details>
+
+</aside></main>
+<div class=localNote role=contentinfo>Unofficial fan tool · <a href="notices.html">Privacy &amp; credits</a> · Saved in this browser only</div><div id=quick><button id=rules><i>SlidersHorizontal</i><span id=summary></span></button><button id=fast class=accent><i>Shuffle</i>Preview teams</button></div>
+<div id=toast role=status></div><dialog aria-labelledby=title><div class=head><h2 id=title></h2><button aria-label=Close onclick="modal.close()"><i>X</i></button></div><div id=content></div></dialog>
+<script src=career.js></script><script src=speech.js></script><script src=icons.js></script><script src=art.js></script><script src=effects.js></script><script src=fun.js></script><script src=draft.js></script><script src=arena.js></script><script src=app.js></script><script src=install.js></script></html>
