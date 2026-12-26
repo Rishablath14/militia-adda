@@ -5,9 +5,9 @@ import path from 'node:path'
 import os from 'node:os'
 import {spawnSync} from 'node:child_process'
 const groups={
- ocr:'recognition lineup-ocr lineup-all feed-benchmark match-context', benchmark:'feed-benchmark',
+ ocr:'scoreboard-pixels recognition lineup-ocr lineup-all feed-benchmark match-context', benchmark:'feed-benchmark',
  commentary:'puck commentary broadcast opening closing director live-director voice-queue ctf-burst tdm match-context',
- offline:'offline tdm-offline recovery', upgrade:'upgrade', native:'native-flow'
+ offline:'offline tdm-offline recovery open-spectator', upgrade:'upgrade', native:'native-flow'
 }
 const group=process.argv[2]
 const names=group==='all'?fs.readdirSync('tests').filter(x=>x.endsWith('.cjs')&&x!=='native-flow.cjs').map(x=>x.slice(0,-4)):groups[group].split(' ')

@@ -43,7 +43,7 @@ const mmcShapes={
  7:'999999999999000399000990003960009900039900099600',
  8:'699996999999990099899998899998990099999999699996'
 }
-function readMMC({data,width:w,height:h},normal=false){
+function readMMC({data,width:w,height:h},normal=false,discover=false){
  const lines=[],rows=[]
  let damagedFeed=false
  const range=(start,end,test,min=1)=>{
@@ -143,6 +143,14 @@ function readMMC({data,width:w,height:h},normal=false){
   }
  }
  // Locate the paired team badges before decoding their white counters.
+ const colour=i=>{
+   const r=data[i],g=data[i+1],b=data[i+2]
+   if(b>175&&b-r>65&&b-g>25&&g>=r-20)return 'Blue'
+   if(r>180&&b<95&&g>=175&&r-g<70)return 'Yellow'
+   if(r>185&&g>=55&&r-g>=70&&b<100)return 'Orange'
+   if(g>155&&g-r>45&&g-b>45)return 'Green'
+   if(b>150&&r>105&&b-g>60&&r-g>40)return 'Purple'
+  }
  let ctf=null,watched=null
  const blue=i=>data[i+2]-data[i]>65&&data[i+1]-data[i]>40
  const orange=i=>data[i]-data[i+2]>70&&data[i+1]-data[i+2]>45&&data[i]-data[i+1]>28
@@ -173,7 +181,25 @@ function readMMC({data,width:w,height:h},normal=false){
   const kills=number(center-size*3.5,green),deaths=number(center,red),points=number(center+size*3.5,yellow)
   if(points!==kills-deaths)continue
   const name=letters(center-size*16.85,center-size*5.35,y,Math.round(size*1.14),white)
-  if(name&&!name.includes('?'))rows.push({name,kills,deaths,points})
+  if(name&&!name.includes('?')){
+   const row={name,kills,deaths,points}
+   // Look for a solid team marker immediately before the name column.
+   // Never sample the green kills or red deaths columns.
+   if(discover){
+    const votes={}
+    let count=0
+    for(let j=y;j<y+size;j+=2)for(let x=Math.round(center-size*18);x<center-size*16.85;x+=2){
+     const team=colour((j*w+x)*4)
+     if(team)votes[team]=(votes[team]||0)+1
+     count++
+    }
+    const marker=Object.keys(votes).find(t=>votes[t]>count*.75)
+    // A broad area of coloured scenery isn't an isolated marker.
+    const border=dy=>colour(((y+Math.round(size*dy))*w+Math.round(center-size*17.4))*4)
+    if(marker&&border(-.5)!==marker&&border(1.5)!==marker)row.team=marker
+   }
+   rows.push(row)
+  }
  }
  // On the results screen the badges move to a vertical stack.
  if(!normal&&lines.includes('GAME OVER')){
@@ -201,16 +227,8 @@ function readMMC({data,width:w,height:h},normal=false){
  // TDM team totals sit to the right of the player scores. Read only that
  // narrow strip of an existing scoreboard frame; no second OCR pass.
  const totals={}
- if(normal&&rows.length>=2&&!ctf){
+ if((normal||discover)&&rows.length>=2&&!ctf){
   const cx=w/2+h*.374
-  const colour=i=>{
-   const r=data[i],g=data[i+1],b=data[i+2]
-   if(b>175&&b-r>65&&b-g>25&&g>=r-20)return 'Blue'
-   if(r>180&&b<95&&g>=175&&r-g<70)return 'Yellow'
-   if(r>185&&g>=55&&r-g>=70&&b<100)return 'Orange'
-   if(g>155&&g-r>45&&g-b>45)return 'Green'
-   if(b>150&&r>105&&b-g>60&&r-g>40)return 'Purple'
-  }
   const stripes=bands(cx-h*.05,cx+h*.05,h*.25,h*.85,i=>!!colour(i),h*.018)
   for(const [top,height] of stripes){
    if(height<h*.033||height>h*.055)continue
@@ -234,11 +252,11 @@ function readMMC({data,width:w,height:h},normal=false){
 
 // Track only comparable, complete snapshots from the confirmed normal lineup.
 // Net points can fall; individual kills and deaths cannot.
-function normalScores(match,colors){
- if(match?.mode!=='Normal'||!match.confirmedAt||match.groups.length<2||match.groups.length>colors.length)return
- const sides=colors.slice(0,match.groups.length),members=new Map()
+function normalScores(match,colors,badgesOnly=false){
+ if(!badgesOnly&&(match?.mode!=='Normal'||!match.confirmedAt||match.groups.length<2||match.groups.length>colors.length))return
+ const sides=badgesOnly?colors:colors.slice(0,match.groups.length),members=new Map()
  const key=name=>name.trim().toLowerCase()
- for(const [index,group] of match.groups.entries()){
+ for(const [index,group] of (match?.groups||[]).entries()){
   if(!group.length)return
   for(const player of group){
    const name=key(player.name)
@@ -255,7 +273,7 @@ function normalScores(match,colors){
   const next=new Map()
   if(direct)points={...totals}
   else{
-   if(source==='badges'||rows.length!==members.size)return
+   if(badgesOnly||source==='badges'||rows.length!==members.size)return
    for(const row of rows){
     const name=key(row.name),side=members.get(name),old=baseline.get(name)
     if(!side||next.has(name)||!Number.isSafeInteger(row.kills)||!Number.isSafeInteger(row.deaths)||
@@ -360,9 +378,90 @@ function frameEvidence(parse,weapon,secondary=false){
  }
  return {accept,reset,delay,retry:()=>retry}
 }
+// Open matches learn only from the current round. A feed's text colour
+// describes the event, so it is never used to assign a player to a team.
+function spectatorRoom(pool,colors,refresh){
+ const sides=new Map()
+ let previous='',badges='',lastBadges='',mode='',tracker
+ function remember(name){
+  if(!name||colors.includes(name)||pool.includes(name)||pool.length>=64)return
+  pool.push(name)
+ }
+ function feed(kind,a,b){
+  if(kind==='kill'){remember(a);remember(b)}
+  if(['joined','self','flag'].includes(kind))remember(a)
+  if(kind==='flag'||kind==='score'&&!tracker)flag()
+  if(['joined','kill','self','flag','score'].includes(kind))paint()
+ }
+ function flag(){
+  mode='CTF';tracker=null;badges=''
+  for(const [name,side] of sides)if(!colors.slice(0,2).includes(side))sides.delete(name)
+ }
+ function paint(){
+  const known=mode==='CTF'?colors.slice(0,2):badges?badges.split(','):[]
+  const labels=known.map(side=>{
+   const members=pool.filter(n=>sides.get(n)===side)
+   return members.length?side+' · '+members.slice(0,6).join(', ')+(members.length>6?' +'+(members.length-6):''):side
+  })
+  refresh([mode,pool.length?pool.length+' detected':'',...labels].filter(Boolean).join('  /  '))
+ }
+ function observe(rows,totals,ctf){
+  if(ctf)flag()
+  const signature=JSON.stringify(rows.map(r=>[r.name,r.team]).sort())
+  if(signature===previous){
+   for(const {name,team} of rows){
+    if(!name||rows.filter(r=>r.name===name).length!==1)continue
+    remember(name)
+    if(pool.includes(name)&&colors.includes(team)&&(mode!=='CTF'||colors.indexOf(team)<2)){
+     if(!sides.has(name))sides.set(name,team)
+     else if(sides.get(name)!==team)sides.set(name,null)
+    }
+   }
+  }
+  previous=signature
+  if(mode!=='CTF'&&rows.length>=2){
+   const keys=colors.filter(c=>Number.isSafeInteger(totals[c]))
+   if(keys.length>=2&&keys.length===Object.keys(totals).length){
+    const key=keys.join(',')
+    const old=badges?badges.split(','):[]
+    // A missing badge must never turn a partial frame into a smaller match.
+    if(key===lastBadges&&keys.length>old.length&&old.every(c=>keys.includes(c))){
+     mode='TDM';badges=key
+     tracker=normalScores(null,keys,true)
+    }
+    lastBadges=key
+   }else lastBadges=''
+  }else lastBadges=''
+  paint()
+  return tracker
+ }
+ function side(name){
+  const team=sides.get(name)
+  if(team&&(mode==='CTF'||badges.split(',').includes(team)))return team
+ }
+ // Two distinct rows are stronger evidence than a fuzzy spelling match.
+ // Keep the previously known spelling only for the exact name.
+ function separate(rows,resolved){
+  const counts=new Map()
+  for(const {name} of resolved)counts.set(name,(counts.get(name)||0)+1)
+  rows.forEach(({name},i)=>{
+   const match=resolved[i].name
+   if(!match||counts.get(match)<2||name.toLowerCase()===match.toLowerCase())return
+   resolved[i].name=/^(?=.{2,24}$)(?=.*[a-z])[a-z0-9_.-]+(?: [a-z0-9_.-]+)?$/i.test(name)?name:''
+  })
+ }
+ return {observe,feed,side,separate,get mode(){return mode}}
+}
+
 function mountTV(root,confirmed){
 const $=id=>root.querySelector('#'+id),video=root.querySelector('video')
 const embedded=!!confirmed
+const openRoom=!embedded&&new URLSearchParams(location.search).get('spectator')==='open'
+if(openRoom){
+ $('squadRoom').removeAttribute('aria-current')
+ $('openRoom').setAttribute('aria-current','page')
+ $('roomHint').textContent='Auto-detects CTF or TDM. Nothing goes into squad history.'
+}
 const events=new AbortController()
 const diagnostics=document.createElement('section')
 diagnostics.className='diagnostics'
@@ -432,6 +531,7 @@ if(embedded){
 let fixture,tdm,lobbyMode,openingTimer
 let profiles=new Map(),names=[],lastConfirmation,aliases=new Map()
 function syncLineup(){
+ if(openRoom)return
  let roster={}
  try{roster=JSON.parse(localStorage.miniRoster)||{}}catch{}
  aliases=new Map((roster.players||[]).map(p=>[p.name,p.spoken]))
@@ -450,7 +550,7 @@ function syncLineup(){
  }
  lastConfirmation=match?.confirmedAt
 }
-if(!embedded){
+if(!embedded&&!openRoom){
  window.addEventListener('storage',e=>{if(e.key==='miniRoster')syncLineup()})
  window.addEventListener('pageshow',syncLineup)
 }
@@ -506,7 +606,7 @@ const memory=tvMemory($,embedded,confirmed?.map,(p,board)=>{
  meter.checked++
  if(p.kills!==board.kills||p.deaths!==board.deaths)meter.different++
  showQuality(true)
-})
+},openRoom)
 const evidence=frameEvidence(parse,killWeapon)
 const fallback=frameEvidence(parse,killWeapon,true)
 let ctfState,fallbackAfter,countdown,lastBoard,lastLeader,priorBoard
@@ -516,9 +616,16 @@ function clearRound(){
  clearTimeout(openingTimer);openingTimer=null
  if(session==='live'){memory.finish();if(release)forgetLive()}
  memory.reset()
- boardKey='';careerRows=careers.period()
+ boardKey='';careerRows=openRoom?[]:careers.period()
  resetQuality()
- ctfState={director:liveDirector(fixture),meter}
+ if(openRoom){
+  names=[];lobbyMode=null
+  $('lineUp').textContent='Waiting for player names and team scores'
+ }
+ const room=openRoom&&session!=='demo'?spectatorRoom(names,teams,text=>{
+  if(text&&$('lineUp').textContent!==text)$('lineUp').textContent=text
+ }):null
+ ctfState={room,director:liveDirector(fixture,room),meter}
  if(fixture?.confirmedAt&&session!=='demo')ctfState.witness=matchWitness(names)
  tdm=session==='demo'?null:normalScores(fixture,teams)
  ctfState.normal=tdm
@@ -532,13 +639,13 @@ function clearRound(){
 clearRound()
 if(!embedded)$('clearTV').onclick=clearRound
 // Round-local direction. Feed it accepted events only, never raw OCR frames.
-function liveDirector(match){
+function liveDirector(match,room){
  const sides=new Map(),players=new Map(),used=new Set()
  match?.groups?.forEach((group,i)=>group.forEach(p=>{
   const key=careers.id(p.name)
   sides.set(key,sides.has(key)?null:teams[i])
  }))
- const saved=careers.read(careers.tv,[])
+ const saved=typeof openRoom!=='undefined'&&openRoom?[]:careers.read(careers.tv,[])
  const prior=Array.isArray(saved)&&saved.find(r=>r?.complete&&!r.demo&&Array.isArray(r.players))
  let lastCall=performance.now(),lastBridge=-Infinity,lastTick,previousClock
  let previousScore,scoreAt=-Infinity,flagRun=0,flagSide,run=[],lastRun=-Infinity,lastStory=-Infinity
@@ -560,7 +667,7 @@ function liveDirector(match){
   const unanswered=p.lostTo.get(b)||0
   p.lostTo.delete(b)
   victim.lostTo.set(a,(victim.lostTo.get(a)||0)+1)
-  const side=sides.get(careers.id(a)),enemy=sides.get(careers.id(b))
+  const side=room?.side(a)||sides.get(careers.id(a)),enemy=room?.side(b)||sides.get(careers.id(b))
   const facts=ctfState.hit?.facts
   if(facts&&side&&enemy&&side!==enemy)Object.assign(facts,{side,enemy,opening:openingKill,duel:unanswered>0&&facts.revenge})
   run=run.filter(x=>now-x.at<=10000&&x.side===side)
@@ -672,7 +779,7 @@ function liveDirector(match){
  // Match feed and score reports one-to-one so quick captures stay distinct.
  let captures=[]
  function echo(source,name,now){
-  const side=teams.includes(name)?name:sides.get(careers.id(name))
+  const side=teams.includes(name)?name:room?.side(name)||sides.get(careers.id(name))
   captures=captures.filter(c=>now-c.at<1800)
   // Player, team and score can describe one play in any order.
   // Each source may confirm it only once. Another score starts a new play.
@@ -813,6 +920,7 @@ function call(event,lines,hi,en,reply,detail){
 function actor(value){
  const clean=value.trim().replace(/^\[[^\]]{1,10}\]\s*/,'').replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi,'')
  // In a confirmed room only the players in the match snapshot can earn credit.
+ if(typeof openRoom!=='undefined'&&openRoom&&session==='live'&&/^(spectator|you|unknown|guest|player|game over|blue team|orange team)$/i.test(clean))return
  if(typeof fixture!=='undefined'&&fixture?.confirmedAt&&session==='live'){
   return lineupName(clean,names)
  }
@@ -1059,6 +1167,7 @@ function pickJoke(category,choices,fallback,cycle=false){
  const {id,pair}=fresh[Math.floor(Math.random()*fresh.length)]
  jokeHistory.delete(id)
  jokeHistory.set(id,now)
+ if(typeof openRoom!=='undefined'&&openRoom)return pair
  const saved=JSON.stringify([...jokeHistory].slice(-160))
  try{sessionStorage.setItem('mmcJokesV1',saved)}catch{}
  try{localStorage.setItem('mmcJokesV1',saved)}catch{}
@@ -1218,7 +1327,7 @@ function matchOpening(){
  ]
  // Match exact lineup names or observed joins. Never infer a win from a draft.
  const active=new Map((fixture?names:[...(ctfState.arrivals||[])]).map(n=>[n.toLowerCase(),n]))
- const saved=careers.read(careers.tv,[])
+ const saved=typeof openRoom!=='undefined'&&openRoom?[]:careers.read(careers.tv,[])
  const previous=Array.isArray(saved)&&saved.find(r=>r?.complete&&!r.demo&&Array.isArray(r.players))
  const stat=ctf?'flags':'kills'
  const star=previous&&previous.players.filter(p=>p?.verified&&typeof p.name==='string'&&p[stat]>0&&active.has(p.name.toLowerCase()))
@@ -1418,6 +1527,13 @@ function analyse(text,verified=true,secondary=false){
    }
   }
   if(['kill','self','flag','win'].includes(kind))ctfState.opened=true
+  if(verified&&session==='live'&&ctfState.room){
+   ctfState.room.feed(kind,a,b)
+   if(ctfState.room.mode==='CTF'){
+    lobbyMode='CTF'
+    tdm=ctfState.normal=ctfState.table=null
+   }
+  }
   const rivalry=memory.event(kind,a,b,session==='demo',gun?.name,verified)
   const who=typeof a==='string'?announcer.name(a,aliases.get(a)):''
   if(kind==='time')clockFrame=true
@@ -1676,6 +1792,12 @@ function progress(step){
 function controls(){
  const active=!!session,live=session==='live'
  if(active)resume.hidden=true
+ if(!embedded){
+  const other=$(openRoom?'squadRoom':'openRoom')
+  if(active)other.removeAttribute('href')
+  else other.href=openRoom?'tv.html':'tv.html?spectator=open'
+  $(openRoom?'openRoom':'squadRoom').removeAttribute('href')
+ }
  $('welcome').hidden=active
  if(!embedded){$('demo').hidden=session!=='demo';$('stats').parentElement.hidden=!active&&!count}
  $('stop').hidden=!active;$('start').hidden=active
@@ -1809,7 +1931,7 @@ $('start').onclick=async()=>{
    try{restoreLive(saved);lastSave=saved.saved;$('begin').click();return}
    catch{stop('lost');$('info').textContent='Recovery unavailable. Share again to start fresh.';return}
   }
-  if(careers.pending()&&!confirm('Start a fresh broadcast? This replaces the interrupted match. Cancel to keep it.')){
+  if(!openRoom&&careers.pending()&&!confirm('Start a fresh broadcast? This replaces the interrupted match. Cancel to keep it.')){
    stop('lost');return
   }
   forgetLive()
@@ -2015,7 +2137,7 @@ function inspectWindow(){
  const y=Math.min(edge(h,w,false,false),edge(h,w,false,true))
  const trim=x>w*.025||y>h*.025
  const area=trim?camera.getImageData(x,y,w-2*x,h-2*y):pixels
- const result=readMMC(area,!!tdm&&!ctfState.score&&!ctfState.flag)
+ const result=readMMC(area,!!tdm&&!ctfState.score&&!ctfState.flag,openRoom)
  // Only retry a damaged feed above a legible HUD. Keep the clock and badges
  // on the fast path. A partial kill must not enable arbitrary chat parsing.
  if(fixture?.confirmedAt&&(result.ctf||result.rows.length>=2||result.lines.length)&&
@@ -2081,6 +2203,14 @@ function scan(token){
    let table
    // Compare by identity so reordered scoreboard rows can settle.
    const resolved=rows.map(r=>({...r,name:actor(r.name)||''}))
+   if(ctfState.room)ctfState.room.separate(rows,resolved)
+   if(full&&ctfState.room){
+    const room=ctfState.room
+    tdm=room.observe(resolved,totals,!!(ctf&&ctf.join('-')===ctfState.previous||ctfState.score||ctfState.flag))
+    lobbyMode=room.mode
+    ctfState.normal=tdm
+    if(!tdm)ctfState.table=null
+   }
    const signature=JSON.stringify([resolved.map(r=>[r.name,r.kills,r.deaths,r.points]).sort(),Object.entries(totals).sort()])
    const settling=tdm&&rows.length>=2&&signature!==boardKey&&!ctf
    if(full&&rows.length>1&&signature===boardKey){
@@ -2203,7 +2333,7 @@ function sameMatch(data){
  return data&&data.fixture===JSON.stringify([fixture?.confirmedAt,fixture?.mode,fixture?.map,names])
 }
 window.addEventListener('storage',event=>{
- if(!session&&event.key===careers.live){
+ if(!openRoom&&!session&&event.key===careers.live){
   // Recheck after the writing tab has had time to release its capture lock.
   clearTimeout(refreshOffer)
   refreshOffer=setTimeout(async()=>{
@@ -2216,14 +2346,16 @@ window.addEventListener('storage',event=>{
 },options)
 function offerRecovery(){
  resume.hidden=true
+ if(openRoom)return
  if(session)return
  const data=careers.pending()
  if(!sameMatch(data))return
  resume.hidden=false
  resume.textContent='Resume broadcast · '+(fixture?.map||'Live match')+' · '+new Date(data.saved).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})
 }
-function forgetLive(){try{localStorage.removeItem(careers.live)}catch{}}
+function forgetLive(){if(openRoom)return;try{localStorage.removeItem(careers.live)}catch{}}
 function saveLive(force=false){
+ if(openRoom)return
  if(!release||session!=='live')return
  if(memory.finished()){if(lastSave)forgetLive();lastSave=0;return}
  if(!count&&!stats.size&&!Number.isFinite(clock)&&!memory.save().round.players.length)return
@@ -2413,9 +2545,10 @@ function matchStory(r){
  top('Longest streak',r.players.map(p=>[p.name,p.best||0]),2,'K')
  return lines
 }
-function tvMemory($,embedded,map,compare){
+function tvMemory($,embedded,map,compare,temporary=false){
  const key='militiaTV.rounds.v1'
  function read(){
+  if(temporary)return []
   try{
    const list=JSON.parse(localStorage.getItem(key)||'[]')
    return list.filter(r=>r&&Array.isArray(r.players)&&Array.isArray(r.duels)&&!r.demo).slice(0,20)
@@ -2436,7 +2569,7 @@ function tvMemory($,embedded,map,compare){
   run=new Map();scores=scoreRun()
   let at=Date.now()
   // Recaps expire sooner than the career deduplication window.
-  const ids=careers.read(careers.key,null)?.ids
+  const ids=temporary?null:careers.read(careers.key,null)?.ids
   while(history.some(r=>r.at===at)||Array.isArray(ids)&&ids.includes(at))at++
   round={at,highlights:scores.out,map,players:[],duels:[],result:'',done:false}
   box.open=false;render(0)
@@ -2507,7 +2640,7 @@ function tvMemory($,embedded,map,compare){
    p.kills=Math.max(p.kills,p.board.kills)
    p.deaths=Math.max(p.deaths,p.board.deaths)
   }
-  if(!demo){
+  if(!demo&&!temporary){
    try{careers.checkpoint()}catch{}
    history=[round,...read().filter(r=>r.at!==round.at)].slice(0,20)
    try{
@@ -2526,7 +2659,7 @@ function tvMemory($,embedded,map,compare){
     note='Match save failed. Save the PNG before leaving and check storage or recovery.'
    }
   }
-  items=demo?[round,...history]:history
+  items=temporary?[round]:demo?[round,...history]:history
   render(0);box.open=true
   return round
  }
@@ -2539,7 +2672,7 @@ function tvMemory($,embedded,map,compare){
    const m=ranked[0]
    awards.unshift(['MVP · net kills',m.name,m.kills+' K / '+m.deaths+' D'])
   }
-  el('small').textContent=(current.demo?'PRACTICE':'MILITIA TV')+'  /  '+new Date(current.at).toLocaleString()
+  el('small').textContent=(current.demo?'PRACTICE':temporary?'OPEN · UNSAVED':'MILITIA TV')+'  /  '+new Date(current.at).toLocaleString()
   el('h3').textContent=current.result
   const story=el('.matchStory'),lines=matchStory(current)
   story.hidden=!lines.length
@@ -2658,6 +2791,7 @@ function tvMemory($,embedded,map,compare){
  share.onclick=()=>exportCard(true);save.onclick=()=>exportCard(false)
  older.onclick=()=>render(index+1);newer.onclick=()=>render(index-1)
  forget.onclick=()=>{
+  if(temporary)return
   if(!confirm('Remove all saved TV cards and rivalries from this browser? Your roster and draft history stay intact.'))return
   try{careers.checkpoint(true);localStorage.removeItem(key);history=items=[];render(0)}catch{el('[role=status]').textContent='Cannot clear storage in this browser.'}
  }

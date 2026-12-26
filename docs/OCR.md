@@ -19,3 +19,19 @@ A confirmed match can use two complete scoreboard snapshots to help interpret an
 For 1.8 seconds after the change, one exact name in the message can anchor a plausible reading of the other name. Existing player matches take precedence. A scoreboard delta cannot generate a kill call. The message still needs confirmation. Team colours describe scores and do not identify individual players.
 
 Only a unique spelling with a known glyph substitution can be reused after a confirmed event. Ambiguous spellings expire with the scoreboard evidence. The session keeps at most 32 such spellings in memory and resets them with the round or a new confirmed lineup.
+
+## Spectator modes
+
+Squad is the default for the TV tab and for commentary started from a match.
+Open Spectator uses a separate page state at `tv.html?spectator=open`.
+Stop sharing to switch modes. Names come from accepted join and combat
+messages and repeated scoreboard rows. The scoreboard reader samples a
+small area left of each name for a colour marker. Repeated markers must
+agree with a known team. Conflicts leave the player unassigned. Feed
+text colours describe events and do not identify a player's team.
+
+Open Spectator tracks Blue and Orange flag scores in CTF and repeated
+team score badges in TDM. It skips team comparisons when badges are
+missing. Results stay in the current page until the next round or navigation.
+There is no automatic career save, interrupted-match recovery or historical
+rivalry lookup in Open Spectator. Squad data and recovery remain separate.
