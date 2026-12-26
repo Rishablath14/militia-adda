@@ -17,3 +17,5 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: google-chrome --version
       - run: npm test
+      - run: npm run test:library
+      - run: npm run test:lab

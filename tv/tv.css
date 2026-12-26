@@ -42,3 +42,6 @@ li small{margin-bottom:4px}summary{cursor:pointer;font-size:14px;color:#c6acff}d
  #demo{padding:12px 10px 60px;min-height:224px}
  #play{font-size:16px;line-height:1.25;overflow-wrap:anywhere}
 }
+
+.voiceBridge {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;grid-column:1/-1}
+.voiceBridge small {flex:1 1 140px;line-height:1.4;color:var(--muted,#bdb7d1)}

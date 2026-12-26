@@ -45,6 +45,7 @@ const mmcShapes={
 }
 function readMMC({data,width:w,height:h},normal=false){
  const lines=[],rows=[]
+ let damagedFeed=false
  const range=(start,end,test,min=1)=>{
   const out=[]
   let left=-1
@@ -100,6 +101,7 @@ function readMMC({data,width:w,height:h},normal=false){
     .replace(/^([B8]LUE|[OD]RANGE) TEAM CAPTURE[OD] THE FLAGI?$/,(_,team)=>(team.endsWith('LUE')?'BLUE':'ORANGE')+' TEAM CAPTURED THE FLAG')
     .replace(/^NEW FLAG [5S]PAWNE[OD]$/,c===1?'Orange flag spawned':c===2?'Blue flag spawned':'').replace(/ KILLE[OD] /,' KILLED ').replace(/^Y[OD]U WE[AR]E KILLED [8B]Y /,'YOU WERE KILLED BY ')
     .replace(/ J[OD]INE[OD] THE G[AR]ME$/,' JOINED THE GAME').replace(/ I([A-Z0-9-]{2,15}(?: [A-Z0-9-]{2,12}){0,2})I$/,' [$1]')
+   if(clean.includes('?')&&clean.includes(' KILLED '))damagedFeed=true
    if(/ (?:SELF[- ]ELIMINATE[OD]|FELL|KILLE[OD] (?:HIMSELF|HERSELF|THEMSELVES)|SUICI[OD]E[OD]?)/.test(clean))lines.push(clean)
    else if(clean.endsWith(' flag spawned')||!clean.includes('?')&&/ (KILLED |GAME STARTS IN:? [1-5]$|JOINED THE GAME$|LEFT THE GAME$|CAPTURED |WINS$)/.test(clean))lines.push(clean)
   }
@@ -227,7 +229,7 @@ function readMMC({data,width:w,height:h},normal=false){
    totals[team]=team in totals?null:value
   }
  }
- return {lines,rows,time,ctf,watched,totals}
+ return {lines,rows,time,ctf,watched,totals,damagedFeed}
 }
 
 // Track only comparable, complete snapshots from the confirmed normal lineup.
@@ -298,19 +300,54 @@ function normalScores(match,colors){
 
 // Keep only two previous scans. A single dropout is allowed for combat
 // messages, never for a winner, countdown or score. Store no pixels.
-function frameEvidence(parse,weapon){
- let recent=[],activeUntil=0,quiet=0
- function reset(){recent=[];activeUntil=quiet=0}
- function accept(lines,now){
-  const frame=new Set(),accepted=[]
+function frameEvidence(parse,weapon,secondary=false){
+ let recent=[],activeUntil=0,quiet=0,retry=false
+ function reset(){recent=[];activeUntil=quiet=0;retry=false}
+ // Count observations across frames, never duplicate lines within one frame.
+ // Optional details can settle later than the participants.
+ function accept(lines,now,feedOnly=false){
+  retry=false
+  const frame=new Map(),accepted=[]
   for(const line of lines){
    const clean=line.replace(/\[head[ -]?shot\]|\(head[ -]?shot\)|^head[ -]?shot[!:]\s*|\s+head[ -]?shot!+$/ig,' ').trim()
    const event=parse(clean)
+   if(secondary&&!event)continue
+   if(feedOnly&&event?.[0]!=='kill')continue
    const combat=event&&['kill','self','flag'].includes(event[0])
-   const key=combat?JSON.stringify([event,weapon(clean),clean!==line.trim()]).toLowerCase():line
+   const key=combat?JSON.stringify(event).toLowerCase():line
    if(frame.has(key))continue
-   frame.add(key)
-   if(recent.some((r,i)=>now-r.at<1100&&(i===0||combat)&&r.frame.has(key)))accepted.push(line)
+   const entry={gun:combat?weapon(clean):'',head:clean!==line.trim()}
+   frame.set(key,entry)
+   // The fallback worker may skip identical frames for seconds. An already
+   // delivered line is still visible until a subsequent read loses it.
+   const last=secondary&&combat&&recent[0]?.frame.get(key)
+   if(last?.delivered&&(last.confirmed||!entry.gun||now-recent[0].at>=1100)){
+    entry.delivered=true;entry.confirmed=last.confirmed
+    continue
+   }
+   const matches=[]
+   for(const [i,prior] of recent.entries()){
+    if(now-prior.at>=1100||i&&!combat)continue
+    const read=prior.frame.get(key)
+    if(read)matches.push(read)
+   }
+   if(!matches.length){retry=true;continue}
+   if(!combat){accepted.push(line);continue}
+   // Hold the confirmed label while this entry remains on screen. A changing
+   // suffix on a continuous line must never become a second kill.
+   const held=matches[0].confirmed
+   const gun=held||(matches.some(m=>m.gun===entry.gun)?entry.gun:'')
+   entry.confirmed=gun
+   if(entry.gun&&!gun)retry=true
+   entry.delivered=true
+   if(last?.delivered&&!gun)continue
+   const head=entry.head&&matches.some(m=>m.head)
+   let text=clean
+   if(entry.gun!==gun){
+    text=clean.replace(/\s*(?:\[[^\]]{1,32}\][!.]?|\([^)]+\)|\s(?:with|using|via)\s+.+)$/i,'').trim()
+    if(gun)text+=' ['+gun+']'
+   }
+   accepted.push(head?text+' [HEADSHOT]':text)
   }
   recent=[{frame,at:now},...recent.slice(0,1)]
   return accepted
@@ -321,7 +358,7 @@ function frameEvidence(parse,weapon){
   const target=urgent||now<activeUntil?185:quiet>=8?440:260
   return Math.max(100,Math.round(target-Math.min(cost,target/2)))
  }
- return {accept,reset,delay}
+ return {accept,reset,delay,retry:()=>retry}
 }
 function mountTV(root,confirmed){
 const $=id=>root.querySelector('#'+id),video=root.querySelector('video')
@@ -336,6 +373,45 @@ diagnostics.innerHTML=`<div><strong id=scanCount>Ready</strong><button id=checkA
 $('raw').parentElement.before(diagnostics)
 $('raw').parentElement.open=false
 const report=message=>{$('voiceNote').textContent='Voice · '+message}
+// Totals only. The panel never retains text, player identities or frames.
+const quality=document.createElement('details')
+quality.id='matchQuality'
+quality.hidden=true
+quality.innerHTML='<summary>Match diagnostics</summary><p></p>'
+$('info').after(quality)
+let meter
+function resetQuality(){
+ quality.hidden=true;quality.open=false
+ meter={hits:0,blocked:0,repeats:0,checked:0,different:0,started:0,delay:0,expired:0,errors:0,assisted:0,next:0}
+}
+function showQuality(force=false){
+ if(quality.hidden||!quality.open)return
+ const m=meter,now=performance.now()
+ if(!force&&now<m.next)return
+ m.next=now+1000
+ const board=m.checked?m.different+' of '+m.checked+' final rows differed from feed totals':'No confirmed final board'
+ const wait=m.started?Math.round(m.delay/m.started)+' ms average queue delay':'No spoken calls'
+ const lines=[m.hits+(m.hits===1?' kill · ':' kills · ')+m.assisted+' board-assisted',m.blocked+' unclear reads · '+m.repeats+' repeats filtered',
+  board,wait,m.expired+' expired · '+m.errors+' voice issues']
+ const box=quality.querySelector('p')
+ box.replaceChildren()
+ for(const line of lines){
+  const row=document.createElement('span')
+  row.textContent=line
+  box.append(row,document.createElement('br'))
+ }
+}
+quality.ontoggle=()=>showQuality(true)
+function monitorSpeech(m){
+ const queued=performance.now()
+ return message=>{
+  report(message)
+  if(message.startsWith('Speaking')){
+   m.started++;m.delay+=performance.now()-queued
+  }else if(/failed|stalled|unavailable|No local voice/i.test(message))m.errors++
+  if(m===meter)showQuality(true)
+ }
+}
 let scans=0,recent=[],lastRead=0
 function resetScan(){
  scans=0;recent=[];lastRead=0
@@ -394,12 +470,13 @@ $('voice').onclick=()=>{
  voiceOn=!voiceOn
  $('voice').textContent=voiceOn?'Voice on':'Muted'
  $('voice').setAttribute('aria-pressed',voiceOn)
- if(!voiceOn){announcer.stop();broadcast.silence()}
+ if(!voiceOn){puck.stop();announcer.stop();broadcast.silence()}
  else broadcast.unlock()
  report(voiceOn?'Enabled':'Muted')
 }
 const welcome=['Mic check! Bhai log, match shuru karein?','Deviyon aur sajjano, swagat hai aapka!','Mic on. Dekhte hain kaun carry karega.']
 function testVoice(){
+ if(puck.enabled)return puck.preview()
  const hi=['माइक चेक! भाई लोग, मैच शुरू करें?','देवियों और सज्जनों, आपका स्वागत है!','माइक ऑन। देखते हैं कौन कैरी करेगा।']
  const en=['Mic check! Ready to play?','Ladies and gentlemen, welcome to the match!','Mic on. Who’s carrying this round?']
  const played=announcer.speak(hi[style],en[style],true,report)
@@ -407,7 +484,8 @@ function testVoice(){
  if(embedded&&!played)$('info').textContent='No local Hindi or English voice detected. Text commentary is available.'
 }
 if(!embedded)$('test').onclick=testVoice
-announcer.mount($('voicePanel'),testVoice)
+announcer.mount($('voicePanel'),testVoice,events.signal)
+const puck=puckDirector($('voicePanel'),report,events.signal)
 const styles=embedded?[]:[...$('styles').children]
 styles.forEach((btn,i)=>btn.onclick=()=>{
  style=i;rememberStyle();styles.forEach(b=>b.setAttribute('aria-pressed',b===btn))
@@ -424,22 +502,29 @@ const board=document.createElement('pre')
 board.className='mmcBoard'
 board.hidden=true
 $('stats').before(board)
-const memory=tvMemory($,embedded,confirmed?.map)
+const memory=tvMemory($,embedded,confirmed?.map,(p,board)=>{
+ meter.checked++
+ if(p.kills!==board.kills||p.deaths!==board.deaths)meter.different++
+ showQuality(true)
+})
 const evidence=frameEvidence(parse,killWeapon)
+const fallback=frameEvidence(parse,killWeapon,true)
 let ctfState,fallbackAfter,countdown,lastBoard,lastLeader,priorBoard
-let stats,seen,visible,count,clock,score,boardKey,ocrLines,careerRows
+let stats,seen,visible,count,clock,score,boardKey,careerRows
 function clearRound(){
  broadcast.reset()
  clearTimeout(openingTimer);openingTimer=null
  if(session==='live'){memory.finish();if(release)forgetLive()}
  memory.reset()
- boardKey='';ocrLines=[];careerRows=careers.period()
- ctfState={director:liveDirector(fixture)}
+ boardKey='';careerRows=careers.period()
+ resetQuality()
+ ctfState={director:liveDirector(fixture),meter}
+ if(fixture?.confirmedAt&&session!=='demo')ctfState.witness=matchWitness(names)
  tdm=session==='demo'?null:normalScores(fixture,teams)
  ctfState.normal=tdm
  fallbackAfter=0;countdown=false
- board.hidden=true;delete board.dataset.side;board.textContent='';lastBoard=lastLeader=priorBoard='';evidence.reset()
- announcer.stop();stats=new Map();seen=new Map();visible=new Set();count=0;clock=Infinity;score=''
+ board.hidden=true;delete board.dataset.side;board.textContent='';lastBoard=lastLeader=priorBoard='';evidence.reset();fallback.reset()
+ puck.reset();announcer.stop();stats=new Map();seen=new Map();visible=new Set();count=0;clock=Infinity;score=''
  $('story').textContent=welcome[style];$('log').replaceChildren();$('total').textContent='0 calls'
  if(!embedded)$('stats').parentElement.hidden=!session
  $('stats').textContent='Kills, streaks and flag captures will appear here.'
@@ -476,6 +561,8 @@ function liveDirector(match){
   p.lostTo.delete(b)
   victim.lostTo.set(a,(victim.lostTo.get(a)||0)+1)
   const side=sides.get(careers.id(a)),enemy=sides.get(careers.id(b))
+  const facts=ctfState.hit?.facts
+  if(facts&&side&&enemy&&side!==enemy)Object.assign(facts,{side,enemy,opening:openingKill,duel:unanswered>0&&facts.revenge})
   run=run.filter(x=>now-x.at<=10000&&x.side===side)
   if(side&&enemy&&side!==enemy)run.push({side,at:now})
   else run=[]
@@ -486,6 +573,7 @@ function liveDirector(match){
   const who=say(a),other=say(b),tool=gun?' '+gun.name+' se':'',by=gun?' '+gun.hi+' से':''
   if(run.length>=3&&now-lastRun>=18000){
    lastRun=now
+   if(facts)facts.teamRun=run.length===3
    const n=run.length,t=say(side)
    run=[]
    if(!priority){
@@ -533,8 +621,55 @@ function liveDirector(match){
   return story('weapon:'+gun.name+milestone,a+' ke '+gun.name+' se '+count+' kill! '+tag,
    who+' ने '+gun.hi+' से '+count+' किल कर लिए! '+hi,a+' has '+count+' kills with the '+gun.name+'!')
  }
- // One score and one feed message can describe the same flag. Consume
- // matches one-to-one so two quick captures are still two separate plays.
+ // Follow a lead through ties and reversals. Update the existing score call
+ // rather than queueing another sentence behind a capture or the clock.
+ let race=null
+ function follow(points,mode){
+  const sides=Object.keys(points).sort((a,b)=>points[b]-points[a])
+  if(sides.length<2)return
+  const [first,second]=sides,gap=points[first]-points[second]
+  const leaders=sides.filter(t=>points[t]===points[first])
+  const key=mode+':'+sides.map(t=>t+points[t]).join('/')
+  if(race?.key===key)return
+  if(!race||race.mode!==mode)race={mode,led:new Set(),behind:new Map(),turns:0}
+  const r=race,previous=r.leader,wasTied=r.tied
+  r.key=key;r.tied=gap?null:leaders;r.reply=null
+  const unit=mode==='CTF'?'झंडे':'पॉइंट',label=mode==='CTF'?'flag':'point'
+  const deficit=r.behind.get(first)||0
+  if(gap){
+   if(previous&&previous!==first){
+    r.turns++
+    if(r.led.has(first)){
+     const quips=[
+      ['Lead hai ya musical chairs?', 'बढ़त है या म्यूज़िकल चेयर्स?'],
+      ['Iss baar sambhaal ke!', 'इस बार संभाल के रखना!'],
+      ['Ab kiski dhadkan badhi?', 'अब किसकी धड़कन बढ़ी?']
+     ]
+     const [caption,voice]=quips[(r.turns-2)%quips.length]
+     r.reply=[first+' wapas aage! '+caption,say(first)+' फिर आगे! '+voice,first+' take back the lead!']
+    }else if(wasTied?.includes(first)&&deficit>=2){
+     r.reply=[first+' pehle '+deficit+' peeche, phir barabar, ab aage!',
+      say(first)+' पहले '+deficit+' '+unit+' पीछे, फिर बराबरी, अब सबसे आगे!',
+      first+' trailed by '+deficit+', drew level and now lead!']
+    }
+   }
+   r.leader=first;r.led.add(first);r.behind.delete(first)
+  }else if(previous&&!wasTied&&leaders.length===2&&leaders.includes(previous)){
+   const other=leaders.find(t=>t!==previous),lost=r.behind.get(other)||0
+   if(lost>=2)r.reply=[other+' ne '+lost+' '+label+' ka gap mita diya! Ab barabar!',
+    say(other)+' ने '+lost+' '+unit+' का फ़ासला मिटा दिया! अब बराबरी!',
+    other+' wipe out a '+lost+'-'+label+' deficit to draw level!']
+  }
+  for(const side of sides)if(!leaders.includes(side))
+   r.behind.set(side,Math.max(r.behind.get(side)||0,points[first]-points[side]))
+ }
+ function reaction(){
+  if(!race?.reply)return
+  const reply=race.reply
+  race.reply=null
+  return reply
+ }
+ // Match feed and score reports one-to-one so quick captures stay distinct.
  let captures=[]
  function echo(source,name,now){
   const side=teams.includes(name)?name:sides.get(careers.id(name))
@@ -552,6 +687,7 @@ function liveDirector(match){
   return false
  }
  function flags(pair,now){
+  follow({Blue:pair[0],Orange:pair[1]},'CTF')
   scoreAt=now
   const old=previousScore
   previousScore=pair
@@ -570,7 +706,7 @@ function liveDirector(match){
   const running=lastTick!=null&&now-lastTick<3200&&previousClock>seconds&&previousClock-seconds<=3
   previousClock=seconds;lastTick=now
   if(!running||seconds<=35||seconds>=60&&seconds<=66||!ctfState.opened||ctfState.done||
-     ctfState.ending||now-lastCall<12500||now-lastBridge<23000||!announcer.idle())return
+     ctfState.ending||now-lastCall<12500||now-lastBridge<23000||!(puck.enabled?puck:announcer).idle())return
   const pair=now-scoreAt<3500&&previousScore
   const table=!ctfState.score&&!ctfState.flag&&!ctfState.textScore&&ctfState.table?.recent(now)
   function bridge(key,text,hi,en){
@@ -579,6 +715,11 @@ function liveDirector(match){
    call('Match pulse',Array(3).fill(text),Array(3).fill(hi),en,null,{bridge:true})
    return true
   }
+  const leader=pair?(pair[0]===pair[1]?null:pair[0]>pair[1]?'Blue':'Orange'):table?.gap?table.first:null
+  if(race?.turns>=2&&leader&&leader===race.leader&&bridge('swings:'+leader,
+   race.turns+' baar lead badli! '+leader+', ab sambhaal ke!',
+   race.turns+' बार बढ़त बदली है! '+say(leader)+' वालो, अब इसे संभाल के रखना!',
+   race.turns+' lead changes! Can '+leader+' hold on?'))return
   if(callback){
    const {a,old}=callback
    callback=null
@@ -605,7 +746,7 @@ function liveDirector(match){
    bridge('form:'+a,a+' ke '+p.kills+' kill! Agla nishaana kaun?',say(a)+' के '+p.kills+' किल! अगला निशाना कौन?',a+' has '+p.kills+' kills already!')
   }
  }
- return {hit,flags,echo,tick,called:()=>{lastCall=performance.now()},breakRun:()=>{run=[];first=false}}
+ return {hit,flags,echo,tick,follow,reaction,called:()=>{lastCall=performance.now()},breakRun:()=>{run=[];first=false}}
 }
 
 function record(name){
@@ -623,6 +764,16 @@ function call(event,lines,hi,en,reply,detail){
  if((ctfState.ending||ctfState.done)&&!detail?.closing)return
  ctfState.opened=true
  ctfState.director.called()
+ const scoreCall=/^(CTF · |Blue [0-9]|TDM · )/.test(event)
+ const story=scoreCall&&ctfState.director.reaction()
+ if(story&&style===0&&clock>30){
+  const score=event.startsWith('TDM')?'':event.replace(/^CTF · /,'')
+  const pair=ctfState.score||ctfState.textScore
+  const stamp=score&&pair?' ब्लू '+pair[0]+', ऑरेंज '+pair[1]+'।':''
+  if(score)lines=[story[0]+' '+score,...lines.slice(1)]
+  hi=[story[1]+stamp,...hi.slice(1)]
+  en=story[2];reply=null
+ }
  const text=lines[style]
  $('story').textContent=text
  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)$('story').animate([{transform:'translateY(6px)',opacity:.45},{transform:'none',opacity:1}],260)
@@ -654,7 +805,8 @@ function call(event,lines,hi,en,reply,detail){
    const summary=gap?lead+' आगे है! ब्लू '+blue+', ऑरेंज '+orange+'।':'बराबरी! दोनों के '+blue+' फ्लैग!'
    extra={...detail,shortHi:detail?.shortHi||summary,shortEn:detail?.shortEn||en,highlight:!gap||detail?.highlight}
   }
-  announcer.cast({kind,ctf,tdm:!!tdm&&!ctf,seconds:clock,style,hi:hi[style],en,report,reply:style===0?reply:null,...extra})
+  const output=puck.enabled?puck:announcer
+  output.cast({kind,personal:session==='live'&&!!fixture?.confirmedAt,ctf:ctf||puck.enabled&&fixture?.mode==='CTF',pair:scores,tdm:!!tdm&&!ctf,seconds:clock,style,hi:hi[style],en,report:session==='live'?monitorSpeech(meter):report,meter,reply:style===0?reply:null,...extra})
  }
 }
 // Prefer roster spelling. Allow short in-game handles only in explicit kill messages.
@@ -722,7 +874,65 @@ function lineupName(raw,pool){
  const limit=input.length===3?1:input.length===4&&norm(winner||"").length===4?2:3
  return best<=limit&&second-best>=2?winner:undefined
 }
-function parse(line){
+// A scoreboard can corroborate a feed message, never create a kill by itself.
+function matchWitness(lineup){
+ const exact=new Map(lineup.map(n=>[n.toLowerCase(),n]))
+ const learned=new Map()
+ const glyphs=s=>norm(s).replace(/[3e]/g,'e').replace(/[7t]/g,'t').replace(/[1il]/g,'i').replace(/[0o]/g,'o').replace(/[5s]/g,'s')
+ let last,baseline,proof,changedAt=0
+ function observe(rows,now){
+  if(!lineup.length||exact.size!==lineup.length||rows.length!==lineup.length){
+   last=null;proof=null;return
+  }
+  const board=new Map()
+  for(const {name,kills,deaths,points} of rows){
+   const who=exact.get(name.trim().toLowerCase())
+   if(!who||board.has(who)||![kills,deaths].every(n=>Number.isSafeInteger(n)&&n>=0)||kills-deaths!==points){
+    last=null;proof=null;return
+   }
+   board.set(who,{kills,deaths})
+  }
+  const same=last&&now-last.at<1100&&lineup.every(n=>{
+   const a=last.board.get(n),b=board.get(n)
+   return a.kills===b.kills&&a.deaths===b.deaths
+  })
+  last={board,at:now}
+  if(!same){changedAt=now;proof=null;return}
+  const old=baseline
+  baseline=last
+  if(!old||now-old.at>2000)return
+  let killer,victim
+  for(const [name,row] of board){
+   const prior=old.board.get(name)
+   const k=row.kills-prior.kills,d=row.deaths-prior.deaths
+   if(k<0||d<0||k>1||d>1||(k&&killer)||(d&&victim)){proof=null;return}
+   if(k)killer=name
+   if(d)victim=name
+  }
+  if(killer||victim)proof=killer&&victim&&killer!==victim?{killer,victim,at:changedAt}:null
+ }
+ function resolve(rawA,rawB,a,b,now){
+  if(Boolean(a)===Boolean(b))return
+  const raw=a?rawB:rawA,key=norm(raw)
+  const other=a||b
+  if((a?rawA:rawB).toLowerCase()!==other.toLowerCase()||key.length<3)return
+  const target=a?proof?.victim:proof?.killer
+  if(proof&&now-proof.at<=1800){
+   if((a?proof.killer:proof.victim)!==other)return
+   const unique=key.length>=4&&glyphs(raw)===glyphs(target)&&lineup.filter(n=>glyphs(n)===glyphs(raw)).length===1
+   if(!unique&&lineupName(raw,[target])!==target)return
+   // Tied spellings are safe only for this single scoreboard change.
+   return {pair:[proof.killer,proof.victim],remember:unique?{key,target}:null}
+  }
+  const known=learned.get(key)
+  if(known&&known!==other)return {pair:[a||known,b||known]}
+ }
+ function remember({key,target}){
+  if(learned.size<32)learned.set(key,target)
+ }
+ return {observe,resolve,remember}
+}
+function parse(line,assist){
  const s=line.replace(/\s*\[[^\]]{1,32}\]\s*[!.]?\s*$/,'').replace(/\s+/g,' ').trim().replace(/^\[?\d{1,2}:\d\d\]?\s+(?=\D)/,'').replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi,'')
  if(/^game starts in:? [1-5]$/i.test(s))return ['countdown',Number(s.at(-1))]
  const feed=s.replace(/\s+(?:with|using|via)\s+.+$/i,'').replace(/\s+\([^)]*$/,'')
@@ -732,7 +942,15 @@ function parse(line){
  const passive=!!m
  if(!m)m=feed.match(/^(.+?)\s+(?:(?:has|just|has just)\s+)?(?:k[il1|]{3}ed|kills|eliminated|fragged|shot|took out|sniped|blew up|destroyed)\s+(.+)$/i)
  if(m){
-  const a=actor(m[passive?2:1]),b=actor(m[passive?1:2])
+  const rawA=m[passive?2:1],rawB=m[passive?1:2]
+  const a=actor(rawA),b=actor(rawB)
+  if((!a||!b)&&typeof ctfState!=='undefined'&&session==='live'&&ctfState.witness){
+   const help=ctfState.witness.resolve(rawA,rawB,a,b,performance.now())
+   if(help){
+    if(assist)assist.help=help
+    return ['kill',...help.pair]
+   }
+  }
   // Two distinct readings collapsing onto one player do not establish a suicide.
   if(a&&a===b&&norm(m[1])!==norm(m[2]))return
   if(a&&b)return a.toLowerCase()===b.toLowerCase()?['self',a,'self']:['kill',a,b]
@@ -969,7 +1187,7 @@ function leadCall({team,late,gap},a,b){
  const hi=(late?'आख़िरी पलों में! ':'')+who+(gap?' ने '+gap+' पीछे से वापसी की और बढ़त ले ली!':' ने बराबरी तोड़ी!')+' ब्लू '+a+', ऑरेंज '+b+'।'
  const text=tag+team+' takes the lead! '+a+'–'+b
  call('CTF · '+a+'–'+b,[text,text,text],[hi,hi,hi],text,null,{
-  graphic:[gap>=2?'Comeback':late?'Clutch lead':'Lead change',team+' · '+(team==='Blue'?a+'–'+b:b+'–'+a),'flag',8,team],
+  side:team,graphic:[gap>=2?'Comeback':late?'Clutch lead':'Lead change',team+' · '+(team==='Blue'?a+'–'+b:b+'–'+a),'flag',8,team],
   highlight:true,shortHi:(gap>=2?'क्या वापसी है! ':late?'आख़िरी पलों में ':'')+who+' आगे! ब्लू '+a+', ऑरेंज '+b+'।',shortEn:text
  })
 }
@@ -1024,7 +1242,7 @@ function matchOpening(){
  const [line,hi]=special||pickJoke(category,choices,null,true)
  ctfState.kickoff=true
  call(teamsLive+' kickoff',Array(3).fill(line),Array(3).fill(hi),
-  ctf?'The teams are ready! Who will steal the first flag?':'Team deathmatch is on! Who gets the first kill?',null,{opening:true})
+  ctf?'The teams are ready! Who will steal the first flag?':'Team deathmatch is on! Who gets the first kill?',null,{opening:true,ctf})
 }
 // Keep the result and the player call in one utterance. Only rank verified observations.
 function closingStar(players,ctf,flags){
@@ -1142,11 +1360,11 @@ function finishMatch({table,winner,flags}={}){
   const [caption,hi]=closingPunch(mode,kind)
   add(caption,hi,'')
  }
- call(label,Array(3).fill(words[0]),Array(3).fill(words[1]),words[2].trim(),null,{closing:true,kind:'result',ctf,tdm:!ctf,
+ call(label,Array(3).fill(words[0]),Array(3).fill(words[1]),words[2].trim(),null,{closing:true,outcome:won?(comeback?'comeback-win':'win'):draw?'draw':null,kind:'result',ctf,tdm:!ctf,
   graphic:[won?won+' wins':draw?'Match drawn':'Full time',reliable?summary:mode+' · Full time','crown',10,won]})
 }
 
-function analyse(text,verified=true){
+function analyse(text,verified=true,secondary=false){
  let winner
  let countdownFrame=false,clockFrame=false
  const joined=[],next=new Set(),now=performance.now()
@@ -1154,7 +1372,8 @@ function analyse(text,verified=true){
   // Require an explicit marker. A scope or a player called Headshot is not evidence.
   const line=rawLine.replace(/\[head[ -]?shot\]|\(head[ -]?shot\)|^head[ -]?shot[!:]\s*|\s+head[ -]?shot!+$/ig,' ').trim()
   const headshot=line!==rawLine.trim()
-  const event=parse(line)
+  const assist={}
+  const event=parse(line,assist)
   if(!event)continue
   const [kind,a,b]=event
   const weapon=kind==='kill'||kind==='self'?killWeapon(line):''
@@ -1165,12 +1384,17 @@ function analyse(text,verified=true){
    const pair=JSON.stringify(event).toLowerCase()
    const tags=ctfState.tags??=new Map()
    const prior=tags.get(pair)
+   // Both readers can see the same fading line with conflicting weapon labels.
+   // Keep the original credit when handing off between readers or resuming.
+   const handoff=prior&&prior.secondary!==secondary
    if(prior&&(next.has(prior.key)||visible.has(prior.key)||now-prior.at<1800)
-      &&(!weapon||!prior.weapon||prior.weapon===weapon)){
+      &&(handoff||!weapon||!prior.weapon||prior.weapon===weapon)){
     key=prior.key
+    // A later confirmed weapon can update the recap without another call.
+    if(kind==='kill'&&!prior.weapon&&gun&&verified)memory.addWeapon?.(a,gun.name)
     prior.weapon||=weapon
     prior.at=now
-   }else tags.set(pair,{key,weapon,at:now})
+   }else tags.set(pair,{key,weapon,at:now,secondary})
   }
   if(kind==='flag'&&ctfState.score&&/^(blue|orange)$/i.test(a))continue
   if(kind==='win'&&ctfState.done)continue
@@ -1182,7 +1406,17 @@ function analyse(text,verified=true){
    for(const [pair,tag] of ctfState.tags||[])if(now-tag.at>3000&&!visible.has(tag.key))ctfState.tags.delete(pair)
   }
   seen.set(key,now)
-  if(visible.has(key)||elapsed<1800&&!(kind==='score'&&ctfState.normal))continue
+  if(visible.has(key)||elapsed<1800&&!(kind==='score'&&ctfState.normal)){
+   if(ctfState.meter&&['kill','flag','self'].includes(kind))ctfState.meter.repeats++
+   continue
+  }
+  if(kind==='kill'&&ctfState.meter){
+   ctfState.meter.hits++
+   if(assist.help){
+    ctfState.meter.assisted++
+    if(verified&&assist.help.remember)ctfState.witness.remember(assist.help.remember)
+   }
+  }
   if(['kill','self','flag','win'].includes(kind))ctfState.opened=true
   const rivalry=memory.event(kind,a,b,session==='demo',gun?.name,verified)
   const who=typeof a==='string'?announcer.name(a,aliases.get(a)):''
@@ -1205,11 +1439,11 @@ function analyse(text,verified=true){
    ],['',''])
    const text=(fall?a+' map se bahar!':a+tool+' khud out!')+quip
    const hi=(fall?who+' मैप से बाहर!':who+(gun?' अपनी ही '+gun.hi+' से आउट!':' खुद आउट!'))+quipHi
-   call('Self elimination'+tool,[text,text,text],[hi,hi,hi],fall?a+' fell off the map!':a+' eliminated themselves'+(gun?' with '+gun.name:'')+'!')
+   call('Self elimination'+tool,[text,text,text],[hi,hi,hi],fall?a+' fell off the map!':a+' eliminated themselves'+(gun?' with '+gun.name:'')+'!',null,{self:true,grenade:['FRAG NADE','GAS NADE','EMP NADE'].includes(gun?.name)})
   }else if(kind==='kill'){
    const d=record(a)
    d.kills++;d.streak++;d.best=Math.max(d.streak,d.best)
-   const recentKill=Number.isFinite(clock)&&Number.isFinite(d.lastClock)?d.lastClock-clock<9:now-d.last<9000
+   const recentKill=now-d.last<9000&&(!Number.isFinite(clock)||!Number.isFinite(d.lastClock)||d.lastClock>=clock&&d.lastClock-clock<9)
    d.lastClock=clock
    d.combo=recentKill?d.combo+1:1;d.last=now
    const victim=stats.get(b),ended=victim?.streak>=3?victim.streak:0;if(victim){victim.streak=0;victim.combo=0}
@@ -1219,6 +1453,7 @@ function analyse(text,verified=true){
    const self=/^you$/i.test(b),target=self?'you':b,spoken=self?'आप':other
    const nade={'GAS NADE':['Gas','गैस'],'PROXY NADE':['Proxy','प्रॉक्सी'],'FRAG NADE':['Frag','फ्रैग']}[weapon]
    const kind=nade?nade[0].toLowerCase():feat?'streak':d.killedBy===b?'revenge':d.lastVictim===b?'repeat':'shot'
+   const recovery=d.dry>=3
    const revenge=d.killedBy===b
    d.killedBy=null;d.lastVictim=b
    record(b).killedBy=a
@@ -1239,7 +1474,8 @@ function analyse(text,verified=true){
     d.streak>=3?['On fire',a+' · '+d.streak+' kill streak','flash',4]:
     revenge?['Revenge',a+' vs '+b,'hit',3]:
     headshot?['Headshot',a+(gun?' · '+gun.name:''),'hit',2]:null
-   ctfState.hit={actor:a,victim:b,who,rank,shortHi,shortEn,graphic}
+   ctfState.hit={actor:a,victim:b,who,rank,shortHi,shortEn,graphic,
+    facts:verified?{ended,headshot,revenge,recovery,combo:d.combo,streak:d.streak,gun:gun?.name}:null}
    const story=session==='live'&&ctfState.director?.hit(a,b,gun,now,verified,rank>=4||!!rivalry?.n)
    if(story){
     const [text,voice,en,weight]=story
@@ -1366,7 +1602,7 @@ function analyse(text,verified=true){
     ['Kisne bola tha sabko rush karne?','किसने बोला था सबको रश करने?']
    ],['',''])
    call('CTF',[a+' jhanda le gaya! '+flag,a+' ne flag capture kar liya! Shaandaar!',a+' ka flag capture. Kaam ho gaya.'],
-    [who+' ने झंडा ले लिया! '+flagHi,who+' ने झंडा अपने नाम कर लिया! शानदार!',who+' ने झंडा ले लिया। काम हो गया।'],a+' captured the flag!',null,{graphic:['Flag captured',a,'flag',7,a],capture:true,shortHi:who+' ने झंडा चुरा लिया!',shortEn:a+' scores!'})
+    [who+' ने झंडा ले लिया! '+flagHi,who+' ने झंडा अपने नाम कर लिया! शानदार!',who+' ने झंडा ले लिया। काम हो गया।'],a+' captured the flag!',null,{graphic:['Flag captured',a,'flag',7,a],capture:true,scorer:verified&&names.includes(a)?who:null,shortHi:who+' ने झंडा चुरा लिया!',shortEn:a+' scores!'})
   }else if(kind==='time'&&a<clock){
    const previous=clock
    clock=a
@@ -1376,6 +1612,7 @@ function analyse(text,verified=true){
   }else if(kind==='score'&&score!==key){
    if(ctfState.normal&&!ctfState.flag&&!ctfState.score){
     const table=ctfState.normal.observe([],{Blue:a,Orange:b},now)
+    if(table)ctfState.director?.follow(table.points,'TDM')
     if(table?.change){
      ctfState.table=ctfState.normal
      if(table.change==='initial'&&!a&&!b)continue
@@ -1400,6 +1637,7 @@ function analyse(text,verified=true){
    const lead=a===b?'स्कोर बराबर है। ':(a>b?'ब्लू':'ऑरेंज')+' आगे है। '
    call('Blue '+a+' – '+b+' Orange',[flagSequence?flagSequence[0]+' '+a+'–'+b:result+' Ab maza aayega!',result+' Blue '+a+', Orange '+b,result+' Dekhte hain.'],
     [flagSequence?flagSequence[1]+' ब्लू '+a+', ऑरेंज '+b+'।':lead+'अब मज़ा आएगा!',lead+'ब्लू '+a+', ऑरेंज '+b+'।',lead+'देखते हैं।'],'Blue '+a+', Orange '+b+'.',null,{
+     side:prior&&a+b===prior[0]+prior[1]+1?(a>prior[0]?'Blue':'Orange'):null,
      graphic:prior&&a+b===prior[0]+prior[1]+1?['Flag captured','Blue '+a+' : '+b+' Orange','flag',7,a>prior[0]?'Blue':'Orange']:null
     })
   }else if(kind==='win')winner=teams.find(t=>norm(t)===norm(a))
@@ -1457,11 +1695,12 @@ function stop(reason){
  if(session==='demo'){memory.reset();if(!embedded)$('stats').parentElement.hidden=true}
  epoch++;clearTimeout(timer);session='';reading=false
  stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null
- worker?.terminate();worker=null;announcer.stop();controls()
+ worker?.terminate();worker=null;puck.stop();announcer.stop();controls()
  $('begin').disabled=false;$('begin').textContent='Start commentary'
  if(notice.textContent.startsWith('No fresh'))notice.hidden=true
  $('info').textContent=interrupted?'Sharing disconnected. Share the game window again.':'Stopped. Window sharing is off.'
  offerRecovery()
+ showQuality(true)
  resetScan()
  $('voiceNote').textContent=''
 }
@@ -1528,7 +1767,7 @@ $('focusFeed').onclick=()=>selectArea(false)
 function paintBox(){
  const [x,y,w,h]=box
  Object.assign($('zone').style,{left:x*100+'%',top:y*100+'%',width:w*100+'%',height:h*100+'%'})
- previous=null;ocrLines=[];evidence.reset();priorBoard="";revision++
+ previous=null;evidence.reset();fallback.reset();priorBoard="";revision++
 }
 function position(e){
  const r=video.getBoundingClientRect(),clamp=v=>Math.min(1,Math.max(0,v))
@@ -1594,7 +1833,7 @@ async function loadOCR(){
 }
 const crop=document.createElement('canvas'),ctx=crop.getContext('2d',{willReadFrequently:true})
 function changed(){
- const [x,y,w,h]=full?[0,0,1,1]:box,W=video.videoWidth,H=video.videoHeight
+ const [x,y,w,h]=feedCrop||(full?[0,0,1,1]:box),W=video.videoWidth,H=video.videoHeight
  const scale=full?Math.min(1.5,1920/W,1080/H):Math.min(3,1440/(w*W),680/(h*H))
  crop.width=Math.max(1,Math.round(w*W*scale));crop.height=Math.max(1,Math.round(h*H*scale))
  ctx.drawImage(video,x*W,y*H,w*W,h*H,0,0,crop.width,crop.height)
@@ -1647,7 +1886,7 @@ function teamCall(s,seconds,tick=false){
  const label=tick?'Clock · TDM':'TDM'
  call(label+' · '+s.summary,[text,text,text],[hi,hi,hi],text,null,
   {graphic:!tick&&move?[comeback?'Comeback':!gap?'All square':late?'Clutch lead':'Lead change',gap?first+' leads by '+gap:leaders.join(' · '),'rise',7,gap?first:null]:null,
-   tdm:true,kind:tick?'clock':'objective',seconds,highlight:late||move,shortHi:hi,shortEn:text})
+   tdm:true,margin:gap,change,recoveredTie:comeback&&!gap,kind:tick?'clock':'objective',seconds,highlight:late||move,shortHi:hi,shortEn:text})
 }
 
 function showBoard(rows,team){
@@ -1717,7 +1956,7 @@ function updateCTF(ctf,watched,stable){
     const hi=capture+' ब्लू '+blue+', ऑरेंज '+orange+'।'
     const roastHi=capture+' ब्लू '+blue+', ऑरेंज '+orange+'। '+(comeback?deficit+' पीछे से बराबरी! क्या वापसी है!':reaction)
     if(!shift&&!echo)call('CTF · '+blue+'–'+orange,[text,team+' scores! '+blue+'–'+orange,team+' ka flag. '+blue+'–'+orange],[roastHi,hi,hi],team+' captured the flag! Blue '+blue+', Orange '+orange+'.',reaction,{
-     graphic:[comeback?'Comeback':!gap?'Equaliser':'Flag captured',team+' · '+(team==='Blue'?blue+'–'+orange:orange+'–'+blue),'flag',7,team],
+     side:team,graphic:[comeback?'Comeback':!gap?'Equaliser':'Flag captured',team+' · '+(team==='Blue'?blue+'–'+orange:orange+'–'+blue),'flag',7,team],
      shortHi:!gap?announcer.name(team)+' ने बराबरी की! दोनों के '+blue+' फ्लैग!':
       announcer.name(team)+' ने झंडा निकाल लिया! ब्लू '+blue+', ऑरेंज '+orange+'।',
      shortEn:team+' scores! Blue '+blue+', Orange '+orange+'.'
@@ -1774,7 +2013,16 @@ function inspectWindow(){
  }
  const x=Math.min(edge(w,h,true,false),edge(w,h,true,true))
  const y=Math.min(edge(h,w,false,false),edge(h,w,false,true))
- return readMMC(x>w*.025||y>h*.025?camera.getImageData(x,y,w-2*x,h-2*y):pixels,!!tdm&&!ctfState.score&&!ctfState.flag)
+ const trim=x>w*.025||y>h*.025
+ const area=trim?camera.getImageData(x,y,w-2*x,h-2*y):pixels
+ const result=readMMC(area,!!tdm&&!ctfState.score&&!ctfState.flag)
+ // Only retry a damaged feed above a legible HUD. Keep the clock and badges
+ // on the fast path. A partial kill must not enable arbitrary chat parsing.
+ if(fixture?.confirmedAt&&(result.ctf||result.rows.length>=2||result.lines.length)&&
+    (result.damagedFeed||result.lines.some(line=>line.includes(' KILLED ')&&!parse(line)))){
+  result.region=[(trim?x:0)/w,((trim?y:0)+area.height*.055)/h,area.width/w,area.height*.3/h]
+ }
+ return result
 }
 function displayRead(text,matched,before){
  if(count>before)$('status').textContent='On air'
@@ -1789,7 +2037,7 @@ function displayRead(text,matched,before){
   !text?'Waiting for readable game messages. Keep the game visible.':'Text found. Waiting for a match event.'
 }
 // Keep the colour reader running while a slower general OCR job is pending.
-let pending
+let pending,feedCrop
 function scan(token){
  if(epoch!==token||!reading)return
  try{
@@ -1798,14 +2046,18 @@ function scan(token){
   monitorFrames()
   if(!drag&&video.readyState>=2){
    const before=count
-   const {lines,rows,time,ctf,watched,totals={}}=full?inspectWindow():{lines:[],rows:[],time:''}
+   const {lines,rows,time,ctf,watched,totals={},region}=full?inspectWindow():{lines:[],rows:[],time:''}
    action=lines.length>0||!!ctf&&ctf.join('-')!==ctfState.previous
    playing=!!(time||ctf||rows.length)
    scans++
+   quality.hidden=false
+   showQuality()
    // As text fades, a single rounded glyph can flip between D and O.
    // Resolve it only against a unique handle seen in the current match.
    const handles=new Set([...rows.map(r=>r.name),...stats.keys()])
-   const stable=evidence.accept(lines,started).map(line=>line.replace(/NOOBIE-[A-F0-9]{4}/g,id=>{
+   if(full)ctfState.witness?.observe(rows,started)
+   if(region)meter.blocked++
+   let stable=evidence.accept(lines,started).map(line=>line.replace(/NOOBIE-[A-F0-9]{4}/g,id=>{
     if(handles.has(id))return id
     const similar=[...handles].filter(n=>n.replaceAll('D','0')===id.replaceAll('D','0'))
     return similar.length===1?similar[0]:id
@@ -1823,7 +2075,7 @@ function scan(token){
     ctfState.restartClock=seconds
     if(moving||reset){
      if(!memory.finished()&&clock===0)memory.finish('Time up')
-     clearRound();revision++
+     clearRound();revision++;stable=[]
     }
    }else ctfState.restartClock=null
    let table
@@ -1836,6 +2088,7 @@ function scan(token){
     if(tdm&&!ctf&&!ctfState.flag&&!ctfState.score&&!ctfState.textScore&&!memory.finished()){
      table=tdm.observe(resolved,totals,performance.now())
      ctfState.table=table?tdm:null
+     if(table)ctfState.director.follow(table.points,'TDM')
     }
    }
    boardKey=signature
@@ -1872,23 +2125,27 @@ function scan(token){
    }
    // A fading coloured line can remain readable to general OCR with
    // garbled names. Give the feed time to clear before switching engines.
-   if(ctf||lines.length||rows.length>=2){
-    ocrLines=[];revision++;fallbackAfter=performance.now()+1800
-   }else if((!full||performance.now()>=fallbackAfter)&&pending!==worker&&changed()){
+   if(Boolean(feedCrop)!==Boolean(region)){
+    previous=null;revision++;fallback.reset()
+   }
+   feedCrop=region
+   if(!region&&(ctf||lines.length||rows.length>=2)){
+    fallback.reset();revision++;fallbackAfter=performance.now()+1800
+   }else if(!memory.finished()&&(region||!full||performance.now()>=fallbackAfter)&&pending!==worker&&changed()){
     const rev=revision,engine=pending=worker
     engine.recognize(crop,{tessedit_pageseg_mode:full?'11':'6'}).then(({data})=>{
      if(token!==epoch||!reading||rev!==revision||drag||memory.finished())return
      const text=data.text.trim(),start=count
-     if(time&&!text.split('\n').some(l=>{const event=parse(l);return event&&event[0]!=='time'}))return
-     const events=text.split('\n').filter(l=>parse(l))
-     // Confirm fallback OCR events on a second frame, even for a static feed.
-     // Confirm canonical identities even when spellings alternate across OCR passes.
-     const keyFor=line=>JSON.stringify([parse(line),killWeapon(line),/head[ -]?shot/i.test(line)])
-     const keys=events.map(keyFor)
-     const repeated=events.filter((l,i)=>ocrLines.includes(keys[i]))
-     if(repeated.length<events.length)previous=null
-     displayRead(text,analyse(repeated.join('\n')),start)
-     ocrLines=keys
+     let repeated=fallback.accept(text.split('\n'),started,!!region)
+     if(fallback.retry())previous=null
+     if(region){
+      // Don't let the slower crop reinterpret a kill already read in colour.
+      const fast=new Set(lines.map(line=>JSON.stringify(parse(line))))
+      repeated=repeated.filter(line=>!fast.has(JSON.stringify(parse(line))))
+      if(!repeated.length)return
+     }
+     if(time&&!repeated.some(l=>parse(l)?.[0]!=='time'))return
+     displayRead(text,analyse(repeated.join('\n'),true,true),start)
     }).catch(()=>{if(token===epoch)$('scanNote').textContent='General text scan failed. Retrying…'})
      .finally(()=>{if(pending===engine)pending=null})
    }
@@ -1902,14 +2159,15 @@ function scan(token){
 $('begin').onclick=async()=>{
  if(reading){
   clearTimeout(openingTimer);openingTimer=null
-  broadcast.stop();reading=false;epoch++;clearTimeout(timer);announcer.stop()
+  broadcast.stop();reading=false;epoch++;clearTimeout(timer);puck.stop();announcer.stop()
   $('info').textContent='Commentary paused. Window sharing is still active.'; $('begin').textContent='Resume commentary';$('status').textContent='Paused';return
  }
  broadcast.unlock()
  const token=++epoch
  $('begin').disabled=true
  $('status').textContent='Loading OCR'
- if(voiceOn&&!worker&&!count)announcer.speak('हम लाइव हैं!','We’re live!',true,report)
+ if(puck.enabled)puck.unlock()
+ if(voiceOn&&!puck.enabled&&!worker&&!count)announcer.speak('हम लाइव हैं!','We’re live!',true,report)
  else if(!voiceOn)report('Muted')
  try{
   if(!worker){
@@ -1919,7 +2177,7 @@ $('begin').onclick=async()=>{
 
   }
   if(token!==epoch)return
-  previous=null;ocrLines=[];evidence.reset();reading=true;$('begin').disabled=false;$('begin').textContent='Pause commentary'
+  previous=null;evidence.reset();fallback.reset();reading=true;$('begin').disabled=false;$('begin').textContent='Pause commentary'
   if(embedded&&!count)$('story').textContent='Watching for match events…'
   progress(3);$('status').textContent='Scanning';$('info').textContent='Reading locally. Stop ends screen sharing.'
   scan(token)
@@ -1977,7 +2235,8 @@ function saveLive(force=false){
   const state={}
   for(const k of ['score','textScore','flag','opened','firstClock','deficit','signature'])state[k]=ctfState[k]
   const data={version:1,saved,fixture:JSON.stringify([fixture?.confirmedAt,fixture?.mode,fixture?.map,names]),
-   calls,count,clock,score,state,stats:[...stats],visible:[...visible],tags:[...(ctfState.tags||[])].filter(([,v])=>visible.has(v.key)),
+   calls,count,clock,score,state,stats:[...stats],visible:[...visible],tags:[...(ctfState.tags||[])]
+    .filter(([,v])=>visible.has(v.key)).map(([id,{key,weapon,at}])=>[id,{key,weapon,at}]),
    memory:memory.save(),table:tdm?.save(),voiceOn}
   localStorage.setItem(careers.live,JSON.stringify(data))
  }catch{notice.hidden=false;notice.textContent='Auto-save unavailable. Keep this tab open and check browser storage.'}
@@ -2154,7 +2413,7 @@ function matchStory(r){
  top('Longest streak',r.players.map(p=>[p.name,p.best||0]),2,'K')
  return lines
 }
-function tvMemory($,embedded,map){
+function tvMemory($,embedded,map,compare){
  const key='militiaTV.rounds.v1'
  function read(){
   try{
@@ -2242,6 +2501,7 @@ function tvMemory($,embedded,map){
   round.complete=!!result&&!demo
   for(const p of round.players){
    if(!p.board)continue
+   if(p.board.final)compare?.(p,p.board)
    if(p.board.final&&(p.board.kills<p.kills||p.board.deaths<p.deaths))p.verified=false
    if(p.board.kills>p.kills||p.board.deaths>p.deaths)round.corrected=true
    p.kills=Math.max(p.kills,p.board.kills)
@@ -2415,6 +2675,9 @@ function tvMemory($,embedded,map){
  restore(data){
   scores.restore(data.scores);round={...data.round,highlights:scores.out}
   last=new Map(data.last);run=new Map(data.run);used=new Set(data.used)
+ },addWeapon(name,gun){
+  const p=round.players.find(p=>p.name===name)
+  if(p?.kills&&!round.done)careers.add(p.weapons??=[],gun,1)
  },teamMoment,deficit:team=>scores.deficit(team),score:(a,b,t)=>!round.done&&scores.observe(a,b,t),event,finish,reset,reconcile,finished:()=>round.done}
 }
 
@@ -2508,4 +2771,326 @@ function createBroadcast($,audible){
  graphics.onchange=()=>{if(!graphics.checked)bar.hidden=true}
  sound.onchange=()=>sound.checked?unlock():silence()
  return {show,unlock,silence,reset,stop(){reset();silence()}}
+}
+
+// A private library belongs to this TV session only. Read one clip on demand.
+function puckDirector(panel,report,signal){
+ const button=document.createElement('button'),note=document.createElement('small')
+ button.type='button'
+ button.textContent='Use local Puck library'
+ note.setAttribute('role','status')
+ const box=panel.querySelector('.voiceBox')
+ const filePicker=document.createElement('input')
+ filePicker.type='file';filePicker.webkitdirectory=true;filePicker.hidden=true
+ panel.append(button,note,filePicker)
+ const link=window.open?puckLink(panel,signal,report):null
+ let library,context,active,wake,queued,ended=false,last=-Infinity,first=true,previous
+ const played=new Map(),phrases=new Map(),failed=new Set()
+ const tail=r=>r.text.split(/[!?।]\s+/).at(-1)
+ function stop(){
+  link?.cancel()
+  clearTimeout(wake);clearTimeout(active?.timeout)
+  queued=null;ended=false;previous=null
+  if(active?.source){active.source.onended=null;active.source.stop()}
+  active=null
+ }
+ function reset(){stop();first=true}
+ function detach(){
+  stop();link?.hide();library=null;failed.clear()
+  context?.close().catch(()=>{});context=null
+  box.hidden=false;box.style.display=''
+  button.textContent='Use local Puck library'
+  note.textContent=''
+ }
+ signal.addEventListener('abort',detach,{once:true})
+ function unlock(){
+  if(!context||context.state==='closed')context=new AudioContext()
+  if(context.state!=='running')context.resume().catch(()=>report('Puck unavailable · tap Test voice'))
+ }
+ async function attach(read,clip){
+  const file=await read()
+  if(file.size>4000000)throw Error()
+  const {rows}=JSON.parse(await file.text())
+  if(!Array.isArray(rows)||!rows.length||rows.length>2500)throw Error()
+  const index=new Map(),ids=new Set()
+  for(const row of rows){
+   if(!/^p\d{4}$/.test(row.id)||row.file!=='clips/'+row.id+'.m4a'||ids.has(row.id)||
+    !['both','ctf','tdm'].includes(row.mode)||typeof row.text!=='string'||typeof row.event!=='string')throw Error()
+   ids.add(row.id)
+   if(!index.has(row.event))index.set(row.event,[])
+   index.get(row.event).push(row)
+  }
+  if(signal.aborted)return
+  announcer.stop();reset()
+  library={index,clip,rows}
+  link?.show()
+  box.hidden=true;box.style.display='none'
+  button.textContent='Switch to device voice'
+  note.textContent='Puck · '+rows.length+' local clips · Captions for unmatched plays'
+  report('Puck ready · Test voice to preview')
+ }
+ async function load(open){
+  button.disabled=true
+  try{await open()}catch(e){
+   if(e.name!=='AbortError')note.textContent='Choose the puck-library folder containing manifest.json and clips.'
+  }finally{button.disabled=false}
+ }
+ button.onclick=()=>{
+  if(library){detach();report('Device voice selected');return}
+  unlock()
+  if(!window.showDirectoryPicker)return filePicker.click()
+  load(async()=>{
+   const dir=await window.showDirectoryPicker({mode:'read'})
+   const clips=await dir.getDirectoryHandle('clips')
+   await attach(async()=>(await dir.getFileHandle('manifest.json')).getFile(),
+    async row=>(await clips.getFileHandle(row.id+'.m4a')).getFile())
+  })
+ }
+ filePicker.onchange=()=>load(async()=>{
+  const files=new Map(Array.from(filePicker.files,f=>[f.webkitRelativePath.split('/').slice(1).join('/'),f]))
+  filePicker.value=''
+  await attach(()=>files.get('manifest.json'),row=>files.get(row.file))
+ })
+ function choose(job,now){
+  for(const key of job.keys){
+   const available=job.preview?library.rows:library.index.get(key)||[]
+   const choices=available.filter(r=>{
+    if(failed.has(r.id)||(!job.preview&&r.mode!=='both'&&r.mode!==job.mode))return false
+    if(job.preview)return true
+    return now-(phrases.get(tail(r))??-Infinity)>24000&&now-(played.get(r.text)??-Infinity)>90000&&now-(phrases.get(r.family)??-Infinity)>35000
+   })
+   if(choices.length){
+    const fresh=choices.filter(r=>!played.has(r.text))
+    const pool=fresh.length?fresh:choices
+    return pool[Math.floor(Math.random()*pool.length)]
+   }
+  }
+ }
+ function finish(job){
+  if(active!==job)return
+  clearTimeout(job.timeout)
+  active=null;last=performance.now()
+  drain()
+ }
+ async function drain(){
+  clearTimeout(wake)
+  if(!library||active||!queued)return
+  const now=performance.now(),job=queued
+  if(job.ready>now){wake=setTimeout(drain,job.ready-now);return}
+  queued=null
+  if(now>job.until){if(job.meter)job.meter.expired++;return}
+  const clip=choose(job,now)
+  active=job
+  if(job.personal&&context?.state==='running'&&job.until-now>1400){
+   const playedLive=await link.play(job,context,()=>active===job,()=>finish(job))
+   if(playedLive||active!==job)return
+  }
+  if(!clip||performance.now()>job.until)return finish(job)
+  job.timeout=setTimeout(()=>{
+   if(active!==job)return
+   job.report('Puck file stalled · continuing with fresh plays')
+   finish(job)
+  },Math.min(2500,job.until-performance.now()))
+  try{
+   const file=await library.clip(clip)
+   if(active!==job)return
+   if(!file||file.size>500000)throw Error()
+   const buffer=await context.decodeAudioData(await file.arrayBuffer())
+   if(active!==job)return
+   if(context.state!=='running'||buffer.duration>10||buffer.duration<.5)throw Error()
+   clearTimeout(job.timeout)
+   if(performance.now()>job.until||queued?.priority>job.priority||ended&&job.priority!==10&&!job.preview)return finish(job)
+   const source=context.createBufferSource()
+   job.source=source;source.buffer=buffer
+   source.playbackRate.value=job.rate
+   source.connect(context.destination)
+   source.onended=()=>{if(active===job){job.report('Played · Puck');finish(job)}}
+   source.start()
+   if(!job.preview){
+    phrases.set(tail(clip),performance.now())
+    played.set(clip.text,performance.now())
+    phrases.set(clip.family,performance.now())
+   }
+   job.report('Speaking · Puck')
+  }catch{
+   if(active!==job)return
+   if(context?.state==='running')failed.add(clip.id)
+   job.report('Puck unavailable · check folder or tap Test voice')
+   finish(job)
+  }
+ }
+ function cast(item){
+  if(ended||!library)return
+  const now=performance.now(),mode=item.ctf?'ctf':'tdm'
+  const keys=[],late=item.seconds>0&&item.seconds<=30
+  let priority=1,ttl=2400
+  if(item.kind==='result'){
+   ended=true;queued=null
+   keys.push(item.outcome)
+   if(item.outcome==='comeback-win')keys.push('win')
+   priority=10;ttl=12000
+  }else if(item.kind==='objective'||item.kind==='clock'){
+   priority=item.kind==='objective'?8:7;ttl=3200
+   if(queued?.priority>=7&&queued.priority<=priority)queued=null
+   if(item.kind==='clock'){
+    if(item.seconds===10||item.seconds===60){
+     keys.push(item.seconds===10?'ten':'minute')
+     ttl=950
+    }
+   }
+   if(item.ctf){
+    const [blue,orange]=item.pair||[]
+    if(item.side)keys.push(item.side.toLowerCase()+'-capture')
+    if(item.capture||item.side)keys.push('capture')
+    if(late&&blue!=null)keys.push(blue===orange?'tied-late':blue<orange?'blue-trails-late':'orange-trails-late')
+   }else if(item.margin!=null){
+    if(!item.margin)keys.push(item.recoveredTie&&'comeback','equal')
+    if(item.change==='flip')keys.push('lead-swap')
+    if(item.margin===1)keys.push('one-behind')
+    if(item.margin&&['break','flip'].includes(item.change))keys.push('lead')
+    if(late&&item.margin)keys.push('trailing-late')
+   }
+  }else if(item.kind==='kill'&&item.facts){
+   const f=item.facts
+   priority=item.rank||1
+   if(f.ended)keys.push('shutdown')
+   if(f.streak===4)keys.push('four')
+   if(f.combo===3)keys.push('triple')
+   if(f.headshot)keys.push(first&&f.opening&&'first-headshot','headshot',item.style===0&&'headshot-joke')
+   if(f.combo===2)keys.push('double',item.style===0&&'double-joke')
+   if(f.revenge)keys.push('revenge')
+   if(f.teamRun)keys.push('team-run')
+   if(previous&&now-previous.at<5000&&now-previous.at>200&&previous.actor===item.victim&&
+    previous.victim!==item.actor&&f.side!=null&&f.side===previous.enemy&&f.enemy===previous.side)keys.push('trade')
+   if(f.recovery)keys.push('recovery')
+   if(f.duel)keys.push('duel')
+   if(f.gun)keys.push('weapon:'+f.gun)
+   if(item.style===0&&f.gun==='PROXY NADE')keys.push('proxy-joke')
+   if(item.style===0&&f.gun==='Punch')keys.push('punch-joke')
+   if(first&&f.opening)keys.push('first')
+   keys.push('kill',item.style===0&&'kill-joke')
+   first=false;previous={actor:item.actor,victim:item.victim,side:f.side,enemy:f.enemy,at:now}
+  }else if(item.opening)keys.push(mode+'-open')
+  else if(item.self)keys.push(item.grenade&&'self-grenade','self')
+  // Only a confirmed lineup in a real round can request speech.
+  const personal=item.personal&&link?.select(item)
+  if(!personal&&!keys.some(k=>library.index.has(k)))return
+  if(queued&&queued.until>now&&queued.priority>priority)return
+  if(active&&!active.source&&(priority>active.priority||priority===8&&active.priority===8)){
+   link?.cancel();clearTimeout(active.timeout);active=null
+  }
+  const ready=Math.min(queued?.ready??Infinity,now+(priority===10?0:priority>=7?110:260))
+  queued={keys,mode,personal,priority,until:now+ttl,ready,report:item.report,meter:item.meter,
+   rate:item.style===2?1:late||priority>=4?1.06:1.015}
+  drain()
+ }
+ return {get enabled(){return !!library},cast,stop,reset,unlock,
+  idle:()=>!active&&!queued&&performance.now()-last>6500,
+  preview(){
+   if(active||queued)return
+   unlock()
+   queued={keys:['preview'],preview:true,ready:0,until:Infinity,report,rate:1}
+   drain()
+  }}
+}
+
+// A dedicated channel keeps the API key in the loopback lab. No saved consent.
+function puckLink(panel,signal,report){
+ const origin='http://127.0.0.1:4186'
+ const control=document.createElement('button')
+ control.type='button';control.hidden=true
+ panel.append(control)
+ let popup,port,timer,slots,current,sequence=0
+ function standby(){
+  control.textContent='Connect live Puck · optional'
+ }
+ standby()
+ function close(){
+  clearTimeout(timer)
+  port?.postMessage({stop:true});port?.close()
+  port=null;popup=null;slots=null;standby()
+  current?.stop()
+ }
+ signal.addEventListener('abort',close,{once:true})
+ window.addEventListener('pagehide',close,{signal})
+ control.onclick=()=>{
+  if(popup){close();return}
+  popup=window.open(origin+'/connect.html','_blank','popup,width=510,height=630')
+  if(!popup)return report('Allow the local lab popup to connect Puck')
+  control.textContent='Waiting for approval · Cancel'
+  timer=setTimeout(()=>{close();report('Local lab unavailable · cached Puck only')},60000)
+ }
+ function display(){
+  if(!slots)return
+  control.textContent='Live Puck · '+(Number(slots.highlight)+Number(slots.result))+' left · Disconnect'
+ }
+ window.addEventListener('message',e=>{
+  if(!popup||e.source!==popup||e.origin!==origin||e.data!=='puck-ready'||port)return
+  const pair=new MessageChannel()
+  port=pair.port1
+  port.onmessage=({data})=>{
+   if(data.state==='off')return close()
+   if(data.state==='ready'){
+    clearTimeout(timer);slots=data.slots;display()
+    report(slots.result||slots.highlight?'Live Puck connected':'Daily allocation used · cached Puck only')
+   }else if(data.id===current?.id)current?.receive(data)
+  }
+  popup.postMessage('puck-link',origin,[pair.port2])
+ },{signal})
+ function select(item){
+  if(!slots||popup?.closed){if(popup?.closed)close();return}
+  const type=item.kind==='result'?'result':'highlight'
+  if(!slots[type])return
+  let text
+  if(type==='result'&&item.outcome)text=item.hi
+  else if(item.kind==='objective'&&item.scorer){
+   const who=item.scorer
+   const variants=item.seconds<=30?
+    [who+' झंडा ले आए! आख़िरी पलों में क्या टाइमिंग है!', 'वक़्त कम था, लेकिन '+who+' ने झंडा पहुँचा दिया!']:
+    [who+' झंडा लेकर घर पहुँच गए! ये हुई ना बात!', 'और ये झंडा पहुँचा दिया '+who+' ने! क्या खेला है!']
+   text=item.style===2?who+' का फ़्लैग कैप्चर। बढ़िया खेला।':variants[Math.floor(Math.random()*variants.length)]
+  }else if(item.kind==='kill'&&item.facts?.side&&item.facts.enemy){
+   const f=item.facts
+   if(f.ended||f.combo===3||f.streak===4){
+    text=item.shortHi
+    if(item.style===0)text+=f.ended?' चलो, किसी ने तो रोका!':f.combo===3?' भाई, थोड़ी साँस ले लो!':' अब पाँच पे नज़र है!'
+   }
+  }else if(item.kind==='objective'&&item.tdm&&item.recoveredTie)text=item.shortHi
+  if(text&&text.length<=220&&!/[<>\x00-\x1f]/.test(text))return {type,text,energy:item.style}
+ }
+ function play(job,ctx,valid,finish){
+  const data=job.personal
+  if(!port||!slots?.[data.type]||current||popup.closed)return false
+  slots[data.type]=false;display()
+  return new Promise(resolve=>{
+   const id=++sequence
+   const limit=setTimeout(stop,Math.min(data.type==='result'?3800:1700,job.until-performance.now()-180))
+   function stop(){
+    clearTimeout(limit)
+    port?.postMessage({cancel:true})
+    current=null
+    resolve(false)
+   }
+   function receive(part){
+    if(!valid()||ctx.state!=='running'||performance.now()>job.until||
+       !part.bytes||part.bytes.byteLength<24000||part.bytes.byteLength%2)return stop()
+    // One complete line per source. Network stalls cannot split a sentence.
+    const pcm=new DataView(part.bytes),n=pcm.byteLength/2
+    const buffer=ctx.createBuffer(1,n,24000),samples=buffer.getChannelData(0)
+    for(let i=0;i<n;i++)samples[i]=pcm.getInt16(i*2,true)/32768
+    const node=ctx.createBufferSource()
+    node.buffer=buffer;node.connect(ctx.destination)
+    node.onended=()=>{if(valid()){job.report('Played · Puck live');finish()}}
+    node.start()
+    job.source=node
+    clearTimeout(limit)
+    current=null
+    job.report('Speaking · Puck live')
+    resolve(true)
+   }
+   current={id,receive,stop}
+   port.postMessage({...data,id})
+  })
+ }
+ return {select,play,cancel:()=>current?.stop(),show(){control.hidden=false},hide(){close();control.hidden=true}}
 }

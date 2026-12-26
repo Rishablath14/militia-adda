@@ -5,8 +5,8 @@ import path from 'node:path'
 import os from 'node:os'
 import {spawnSync} from 'node:child_process'
 const groups={
- ocr:'recognition lineup-ocr lineup-all',
- commentary:'commentary broadcast opening closing director live-director voice-queue ctf-burst tdm',
+ ocr:'recognition lineup-ocr lineup-all feed-benchmark match-context', benchmark:'feed-benchmark',
+ commentary:'puck commentary broadcast opening closing director live-director voice-queue ctf-burst tdm match-context',
  offline:'offline tdm-offline recovery', upgrade:'upgrade', native:'native-flow'
 }
 const group=process.argv[2]

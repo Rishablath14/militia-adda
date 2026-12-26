@@ -130,3 +130,17 @@ for(const ctf of [true,false]){
  assert.equal(played.length,n+1)
 }
 console.log('Long utterance repeat guard passed in both modes')
+
+// Grouping keeps live events together. Only items past their deadline expire.
+for(const tdm of [false,true]){
+ a.stop()
+ engine.speaking=true
+ const meter={expired:0}
+ cast('objective','पहला पॉइंट!',{tdm,ctf:!tdm,meter})
+ advance(200)
+ cast('kill','दूसरा!',{tdm,ctf:!tdm,actor:'Nova',rank:1,meter})
+ advance(3800)
+ end()
+ assert.equal(meter.expired,1)
+}
+console.log('CTF and TDM speech expiry counters passed')

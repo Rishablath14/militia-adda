@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice lab · Militia Adda</title><link rel="stylesheet" href="/lab.css">
+<main>
+<header><b>◢◢ MILITIA ADDA</b><span id="meter">Local preview</span></header>
+<h1>Voice <em>lab</em></h1>
+<p>Same play, different calls. Compare the script, then the delivery.</p>
+<section id="events" aria-label="Match scenarios"></section>
+<div class="grid">
+<article>
+<small id="tag"></small><h2 id="title"></h2><p id="facts"></p>
+<hr>
+<small id="source">Sample script</small>
+<div id="script" lang="hi"></div>
+<div class="row"><button id="local">▶ Local Hindi</button><button id="halt">Stop</button><button id="reset">Original script</button></div>
+<p id="notice" role="status"></p>
+</article>
+<article>
+<small>Commentator</small>
+<label>Personality<select id="persona"></select></label>
+<label>Voice<select id="voice"></select></label>
+<label>Energy<select id="energy"><option>Conversational</option><option selected>Match day</option><option>Final seconds</option></select></label>
+<div id="setup">Use a <strong>free, unbilled</strong> Gemini project. Put its key after GEMINI_API_KEY= in <code>.env.lab</code> at the project root, save and refresh.</div>
+<label class="consent"><input type="checkbox" id="free">I’m using an unbilled project. Google may use these fictional scripts to improve its products.</label>
+<div class="row"><button id="write">New script</button><button class="primary" id="voiceBtn">Render voice</button></div>
+<p>One Gemini request per action. Replay is local.</p>
+</article>
+</div>
+<h2>Listening room</h2><p id="empty">Rendered takes stay in this tab until you refresh. Keep up to six for comparison.</p>
+<section id="takes"></section>
+<footer id="models"></footer>
+</main><script src="/lab.js"></script></html>

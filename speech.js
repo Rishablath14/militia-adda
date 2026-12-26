@@ -1,6 +1,12 @@
 // Only use installed voices. The display text stays independent of pronunciation.
 const announcer=(()=>{
  const engine=window.speechSynthesis,key='militiaVoice'
+ const localHost=/^http:\/\/(127\.0\.0\.1|localhost):4174$/.test(window.location?.origin)
+ const hosted=window.location?.origin==='https://mini-team-divider.netlify.app'
+ const endpoint=hosted?'http://127.0.0.1:4174/voice':'/voice'
+ const speakers=['hm_omega','hf_beta'].map(code=>({code,name:code==='hm_omega'?'Kokoro · Omega':'Kokoro · Beta',
+   voiceURI:'kokoro:'+code,lang:'hi-IN',localService:true}))
+ let kokoro=localHost?speakers:[]
  const lang=v=>v.lang.replace('_','-').toLowerCase()
  const hindi=v=>lang(v).startsWith('hi')
  const id=v=>v.voiceURI+'|'+v.lang
@@ -8,18 +14,22 @@ const announcer=(()=>{
  const recent=new Map()
  try{duo=localStorage.getItem('tvDuo')==='on'}catch{}
  function partner(v){
-  return v&&list().find(other=>id(other)!==id(v)&&lang(other)===lang(v)&&other.name!==v.name)
+  return v&&!v.code&&list().find(other=>!other.code&&id(other)!==id(v)&&lang(other)===lang(v)&&other.name!==v.name)
  }
  let selected='',rate=.96,preferHindi=()=>true
+ const bridgeKey='militiaKokoro'
+ function preferenceKey(){return hosted&&kokoro.length?bridgeKey:key}
  function read(){
+  selected='';rate=.96
   try{
-   const saved=JSON.parse(localStorage.getItem(key))
+   const saved=JSON.parse(localStorage.getItem(preferenceKey()))
    selected=saved?.id||''
    rate=Math.max(.7,Math.min(1.25,Number(saved?.rate)||.96))
   }catch{}
  }
  read()
  function list(){
+  if(kokoro.length)return kokoro
   const local=(engine?.getVoices()||[]).filter(v=>v.localService)
   const indian=local.filter(v=>hindi(v)||lang(v)==='en-in')
   if(!indian.some(v=>!hindi(v))){
@@ -30,6 +40,7 @@ const announcer=(()=>{
  }
  function current(){
   const all=list()
+  if(kokoro.length)return all.find(v=>id(v)===selected)||all[0]
   const hi=all.find(v=>hindi(v)&&/neel/i.test(v.name))||all.find(v=>hindi(v)&&/lekha/i.test(v.name))||all.find(hindi)
   const en=all.find(v=>lang(v)==='en-in')||all.find(v=>!hindi(v))
   return selected?all.find(v=>id(v)===selected):(preferHindi()?hi||en:en||hi)
@@ -39,13 +50,16 @@ const announcer=(()=>{
   if(!menu)return
   const all=list(),v=current()
   const co=!selected&&partner(v)
+  const row=menu.parentElement?.querySelector?.('.duoSwitch')
+  if(row)row.style.display=kokoro.length?'none':''
   document.getElementById('tvDuo').checked=!!co&&duo
   document.getElementById('tvDuo').disabled=!co
   document.getElementById('duoInfo').textContent=selected?'Solo · Choose Automatic to enable Duo':co?'Duo with '+co.name:'Duo needs a second local voice in this language'
-  menu.replaceChildren(new Option('Automatic',''))
+  menu.replaceChildren()
+  if(!kokoro.length)menu.add(new Option('Automatic',''))
   for(const item of all)menu.add(new Option(item.name+' · '+item.lang,id(item)))
   if(selected&&!v)menu.add(new Option('Selected voice unavailable',selected))
-  menu.value=selected
+  menu.value=kokoro.length?id(v):selected
   document.getElementById('voiceRate').value=rate
   document.getElementById('speedValue').textContent=rate.toFixed(2)+'×'
   document.getElementById('voiceInfo').textContent=v?
@@ -54,7 +68,7 @@ const announcer=(()=>{
   document.getElementById('listen').disabled=!v
  }
  function save(){
-  try{localStorage.setItem(key,JSON.stringify({id:selected,rate}))}catch{}
+  try{localStorage.setItem(preferenceKey(),JSON.stringify({id:selected,rate}))}catch{}
  }
  // Keep facts until the voice is free. Bound both backlog and age, independently
  // of the full event log. No additional OCR.
@@ -66,6 +80,7 @@ const announcer=(()=>{
  function stop(){
   clearTimeout(wake);clearTimeout(alarm);clearTimeout(idleCheck);idleCheck=null
   pending={};fight=[];traffic=[];rushUntil=0;ended=false
+  active?.cancel?.()
   active=next=null;recent.clear();turn=0
   engine?.cancel()
  }
@@ -119,7 +134,7 @@ const announcer=(()=>{
  // A few speech drivers go idle without firing end. Only check while a
  // follow-up is waiting. Require sustained idle after a confirmed start.
  function watchIdle(job){
-  if(idleCheck!=null||!job.started||typeof engine.speaking!=='boolean')return
+  if(job.u.voice.code||idleCheck!=null||!job.started||typeof engine.speaking!=='boolean')return
   let idleSince=null
   function check(){
    idleCheck=null
@@ -137,10 +152,17 @@ const announcer=(()=>{
   clearTimeout(wake)
   if(active){watchIdle(active);return}
   const now=performance.now()
-  fight=fight.filter(x=>now-x.at<3600)
+  fight=fight.filter(x=>{
+   if(now-x.at<3600)return true
+   if(x.meter)x.meter.expired++
+   return false
+  })
   for(const kind of ['clock','objective','minor']){
    const x=pending[kind]
-   if(x&&now-x.at>({clock:5800,objective:5800,minor:1600})[kind])delete pending[kind]
+   if(x&&now-x.at>({clock:5800,objective:5800,minor:1600})[kind]){
+    if(x.meter)x.meter.expired++
+    delete pending[kind]
+   }
   }
   const {result,objective,clock,minor}=pending
   const item=result||objective||clock||fight.at(-1)||minor
@@ -201,7 +223,9 @@ const announcer=(()=>{
    if(item.bridge){pace=1;pitch=.99}
   }
   if(item.style===2){pace=1+(pace-1)*.45;pitch=1}
-  const ok=speak(hi,en,false,item.report,1,true,reply,{pace,pitch})
+  const stage=item.style===2?'chill':result?'finish':clutch||clock?'pressure':
+   objective||pitch>=1.07?'swing':item.kind==='kill'||pace>=1.08?'attack':'score'
+  const ok=speak(hi,en,false,item.report,1,true,reply,{pace,pitch,stage})
   if(!ok)return drain()
   return true
  }
@@ -228,7 +252,8 @@ const announcer=(()=>{
     if(active!==job)return
     u.onstart=u.onend=u.onerror=null
     job.reply=null
-    engine.cancel()
+    if(job.cancel){job.cancel();if(!job.started)bridgeLost?.()}
+    else engine.cancel()
     report('Speech stalled · continuing with live events')
     finish()
    },ms)
@@ -238,7 +263,8 @@ const announcer=(()=>{
   guard(6000)
   u.onstart=()=>{
    if(active!==job)return
-   guard(limit)
+   // A slow Hindi call may be longer than the text estimate.
+   guard(Math.max(limit,job.audioLimit||0))
    job.started=true
    if(fight.length||pending.clock||pending.objective||pending.result||pending.minor)watchIdle(job)
    report('Speaking · '+u.voice.name)
@@ -247,6 +273,42 @@ const announcer=(()=>{
   u.onerror=e=>{
    if(active===job&&!['canceled','interrupted'].includes(e.error))report('Playback failed · '+e.error+'. Try Test voice.')
    job.reply=null;finish()
+  }
+  if(u.voice.code){
+   const controller=new AbortController(),audio=new Audio()
+   let url
+   job.cancel=()=>{
+    controller.abort()
+    audio.onplaying=audio.onended=audio.onerror=null
+    audio.pause()
+    if(url)URL.revokeObjectURL(url)
+   }
+   const fail=()=>{
+    if(active!==job)return
+    job.cancel()
+    u.onerror?.({error:'Kokoro unavailable. Check the local voice server'})
+   }
+   audio.onplaying=()=>{
+    if(Number.isFinite(audio.duration))job.audioLimit=audio.duration*1000+3000
+    if(!job.started)u.onstart?.()
+   }
+   audio.onended=()=>{job.cancel();u.onend?.()}
+   audio.onerror=fail
+   fetch(endpoint,{redirect:'error',credentials:'omit',method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({text:u.text,voice:u.voice.code,stage:u.stage,rate:u.rate})})
+    .then(r=>{
+     if(!r.ok)throw Error()
+     return r.blob()
+    }).catch(error=>{
+     if(active===job&&!controller.signal.aborted)bridgeLost?.()
+     throw error
+    })
+    .then(blob=>{
+     if(active!==job)return
+     audio.src=url=URL.createObjectURL(blob)
+     return audio.play()
+    }).catch(fail)
+   return
   }
   try{engine.speak(u)}catch{u.onerror({error:'unavailable'})}
  }
@@ -258,16 +320,17 @@ const announcer=(()=>{
    const line=(hindi(primary)?hi:en).trim().replace(/\s+/g,' ')
    const now=performance.now()
    for(const [text,time] of recent)if(now-time>=3000)recent.delete(text)
-   if(recent.has(line))return false
+   if(active?.liveLine===line||next?.liveLine===line||recent.has(line))return false
    liveLine=line
    recent.set(line,now)
   }
   const v=alternate&&turn++%2?alternate:primary
-  if(!v||!window.SpeechSynthesisUtterance){report('No local voice. Install a Hindi or English system voice.');return false}
+  if(!v||(!v.code&&!window.SpeechSynthesisUtterance)){report('No local voice. Install a Hindi or English system voice.');return false}
   if(replace)stop()
   const split=alternate&&hindi(v)&&reply&&hi.endsWith(reply)
-  const u=new SpeechSynthesisUtterance(hindi(v)?(split?hi.slice(0,-reply.length).trim():hi):en)
-  u.lang=v.lang;u.voice=v;u.rate=delivery?Math.min(1.35,rate*delivery.pace):rate
+  const text=hindi(v)?(split?hi.slice(0,-reply.length).trim():hi):en
+  const u=v.code?{text,stage:delivery?.stage||'score'}:new SpeechSynthesisUtterance(text)
+  u.lang=v.lang;u.voice=v;u.rate=delivery&&!v.code?Math.min(1.35,rate*delivery.pace):rate
   if(delivery)u.pitch=delivery.pitch
   report('Queued · '+v.name)
   const job={u,report,priority,liveLine,at:performance.now()}
@@ -282,7 +345,75 @@ const announcer=(()=>{
   }else{next=null;play(job)}
   return true
  }
- function mount(container,test){
+ let disconnectPanel,bridgeLost
+ function connectPanel(container,signal){
+  disconnectPanel?.()
+  const flag='militiaKokoroEnabled'
+  const panel=document.createElement('div')
+  panel.className='voiceBridge'
+  panel.innerHTML='<button type="button"></button><small role="status"></small>'
+  container.querySelector('.voiceBox').prepend(panel)
+  const button=panel.querySelector('button'),note=panel.querySelector('small')
+  let enabled=false,timer,probe,closed=false
+  try{enabled=localStorage.getItem(flag)==='on'}catch{}
+  function display(){
+   button.textContent=enabled?'Use device voices':'Connect Mac voice'
+   note.textContent=!enabled?'Optional · Run Militia Voice on this Mac':kokoro.length?
+    '● Kokoro connected':'Waiting for Militia Voice · Allow local network access'
+  }
+  function switchEngine(connected){
+   if(connected!==!!kokoro.length){
+    kokoro=connected?speakers:[]
+    read();update()
+   }
+   display()
+  }
+  async function check(){
+   if(closed||!enabled||probe)return
+   clearTimeout(timer)
+   const request=probe=new AbortController()
+   const timeout=setTimeout(()=>request.abort(),kokoro.length?3000:10000)
+   let connected=false
+   try{
+    const res=await fetch(endpoint+'/status',{cache:'no-store',credentials:'omit',redirect:'error',signal:request.signal})
+    connected=res.ok&&await res.text()==='militia-kokoro-v1'
+   }catch{}
+   clearTimeout(timeout)
+   if(closed||probe!==request)return
+   probe=null
+   switchEngine(connected)
+   timer=setTimeout(check,connected?15000:6000)
+  }
+  // Switch future calls promptly if the server stops between health checks.
+  // Never replay a line that might already have started.
+  bridgeLost=()=>{
+   if(!enabled||closed)return
+   clearTimeout(timer);probe?.abort();probe=null
+   switchEngine(false)
+   timer=setTimeout(check,6000)
+  }
+  button.onclick=()=>{
+   enabled=!enabled
+   try{if(enabled)localStorage.setItem(flag,'on');else localStorage.removeItem(flag)}catch{}
+   if(enabled){display();check()}
+   else{
+    clearTimeout(timer);probe?.abort();probe=null
+    if(kokoro.length)stop()
+    switchEngine(false)
+   }
+  }
+  const refresh=()=>{if(!document.hidden)check()}
+  window.addEventListener('online',refresh)
+  document.addEventListener('visibilitychange',refresh)
+  disconnectPanel=()=>{
+   closed=true;bridgeLost=null;probe?.abort();clearTimeout(timer)
+   document.removeEventListener('visibilitychange',refresh)
+   window.removeEventListener('online',refresh)
+  }
+  signal?.addEventListener('abort',disconnectPanel,{once:true})
+  display();check()
+ }
+ function mount(container,test,signal){
   container.innerHTML=`<div class="voiceBox">
   <label for="voiceChoice">Commentary voice</label><select id="voiceChoice"></select>
   <span id="voiceInfo" role="status"></span>
@@ -291,19 +422,24 @@ const announcer=(()=>{
   <button type="button" id="listen">Preview voice</button>
   <label class="duoSwitch"><input type="checkbox" id="tvDuo"> <span id="duoInfo"></span></label></div>`
   const toggle=container.querySelector('#tvDuo')
+  if(kokoro.length)toggle.parentElement.style.display='none'
   toggle.checked=!selected&&duo
   toggle.onchange=()=>{stop();duo=!selected&&toggle.checked;try{localStorage.setItem('tvDuo',duo?'on':'off')}catch{}}
-  container.querySelector('select').onchange=e=>{selected=e.target.value;toggle.checked=false;toggle.onchange();save();update()}
+  container.querySelector('select').onchange=e=>{selected=e.target.value
+   if(kokoro.length)stop()
+   else{toggle.checked=false;toggle.onchange()}
+   save();update()}
   container.querySelector('#voiceRate').oninput=e=>{
    rate=Number(e.target.value)
    document.getElementById('speedValue').textContent=rate.toFixed(2)+'×'
    save()
   }
   container.querySelector('button').onclick=()=>test()
+  if(hosted){kokoro=[];read();connectPanel(container,signal)}
   update()
  }
  engine?.addEventListener('voiceschanged',update)
- window.addEventListener('storage',e=>{if(e.key===key||e.key==='tvDuo'){stop();read();try{duo=localStorage.getItem('tvDuo')==='on'}catch{}update()}})
+ window.addEventListener('storage',e=>{if(e.key===preferenceKey()||e.key==='tvDuo'){stop();read();try{duo=localStorage.getItem('tvDuo')==='on'}catch{}update()}})
  window.addEventListener('pagehide',stop)
  const words=new Map(Object.entries({
   blue:'ब्लू',orange:'ऑरेंज',purple:'पर्पल',green:'ग्रीन',yellow:'येलो',

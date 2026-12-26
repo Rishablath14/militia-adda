@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puck · Listening room</title>
+<style>
+body{background:#101019;color:#f6f6ff;max-width:860px;margin:5vh auto;padding:0 4%;font:16px/1.6 system-ui}
+b,small{color:#88edcd;letter-spacing:1px}h1{font-size:clamp(34px,7vw,64px);margin:0}
+input,select,button{background:#262535;color:white;font:inherit;padding:10px;border:1px solid #47455a;border-radius:10px;margin:4px;max-width:90%}
+article{padding:16px;border-bottom:1px solid #38364a}audio{width:100%}p{font-size:19px;margin:8px 0}
+button{cursor:pointer;background:#663ad3}
+</style>
+<b>MILITIA ADDA / PUCK</b><h1>Listening room</h1>
+<div id="stats"></div><div id="review"></div>
+<select aria-label="Mode" id="mode"><option value="">All modes</option><option>CTF</option><option>TDM</option></select>
+<select aria-label="Category" id="category"><option value="">All categories</option></select>
+<input id="search" placeholder="Search event or line" aria-label="Search">
+<div id="list"></div><button id="more">Load more</button>
+<script>
+const data=/*DATA*/,el=id=>document.getElementById(id)
+el('stats').textContent=data.rendered+' / '+data.planned+' clips · '+(data.bytes/1048576).toFixed(2)+' MB audio · Refresh for updates'
+el('review').textContent=data.review.length?'Check original batches · '+data.review.join(', '):'Listen for delivery and check each line against its script.'
+for(const c of new Set(data.rows.map(r=>r.category)))el('category').add(new Option(c))
+let limit=24
+function show(){
+ const m=el('mode').value.toLowerCase(),c=el('category').value,q=el('search').value.toLowerCase()
+ const rows=data.rows.filter(r=>(!m||r.mode==='both'||r.mode===m)&&(!c||r.category===c)&&(r.event+' '+r.text).toLowerCase().includes(q))
+ el('list').replaceChildren()
+ for(const row of rows.slice(0,limit)){
+  const a=document.createElement('article'),label=document.createElement('small'),text=document.createElement('p'),audio=new Audio()
+  label.textContent=[row.id,row.mode,row.event].join(' / ').toUpperCase()
+  text.textContent=row.text;text.lang='hi'
+  audio.controls=true;audio.preload='none';audio.src=row.file
+  a.append(label,text,audio);el('list').append(a)
+ }
+ el('more').hidden=rows.length<=limit
+ if(!rows.length)el('list').textContent='No matching recordings yet.'
+}
+document.addEventListener('play',e=>document.querySelectorAll('audio').forEach(a=>{if(a!==e.target)a.pause()}),true)
+document.oninput=()=>{limit=24;show()}
+el('more').onclick=()=>{limit+=24;show()}
+show()
+</script>

@@ -9,14 +9,20 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "voice": "npm run build && private/kokoro/env/bin/python -B voice/server.py",
     "build": "node scripts/build.mjs",
     "test": "node scripts/test.mjs all",
+    "benchmark": "node scripts/test.mjs benchmark",
     "test:ocr": "node scripts/test.mjs ocr",
     "test:commentary": "node scripts/test.mjs commentary",
     "test:offline": "node scripts/test.mjs offline",
     "test:upgrade": "node scripts/test.mjs upgrade",
     "test:native": "node scripts/test.mjs native",
-    "audit:release": "node scripts/audit.mjs"
+    "audit:release": "node scripts/audit.mjs",
+    "lab": "node lab/server.mjs",
+    "test:lab": "node --test lab/check.mjs",
+    "library": "node lab/library.mjs",
+    "test:library": "node --test lab/*.test.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.66.1"
